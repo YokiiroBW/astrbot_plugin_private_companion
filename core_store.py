@@ -116,6 +116,7 @@ from .helpers import (
 )
 from .config_migration import _ensure_config_parent_dir
 from .storage.store_manager import StoreManager
+from .person_context_contract import empty_person_store, ensure_person_store
 from .planning import (
     build_daily_plan_prompt,
     build_detail_enhancement_prompt,
@@ -392,6 +393,7 @@ class CoreStoreMixin:
             "personal_goal_state": {},
             "personal_goals": [],
             "food_menu": {},
+            "unified_person": empty_person_store(),
         }
 
     @staticmethod
@@ -457,6 +459,7 @@ class CoreStoreMixin:
         data.setdefault("personal_goal_state", {})
         data.setdefault("personal_goals", [])
         data.setdefault("food_menu", {})
+        ensure_person_store(data)
         return data
 
     @staticmethod
