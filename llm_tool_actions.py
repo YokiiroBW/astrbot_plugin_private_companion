@@ -1736,19 +1736,38 @@ class LlmToolActionsMixin:
             or kwargs.get("image_path")
             or kwargs.get("image_url"),
             1000,
-        )
+        ).strip().strip('"').strip("'")
         if reference_path:
+            # The model controls this value. Resolve it through the guarded
+            # reference boundary before any downstream image provider sees it.
             resolver = getattr(self, "_photo_reference_source_to_stable_path", None)
+            stable = ""
             if callable(resolver):
                 try:
-                    stable = await resolver(reference_path, stem="tool", event=event)
-                    if stable:
-                        reference_path = stable
+                    stable = await resolver(reference_path, stem="tool", event=event, trusted=False)
                 except Exception as exc:
                     return json.dumps(
                         {"status": "error", "message": f"参考图解析失败：{_single_line(exc, 160)}"},
                         ensure_ascii=False,
                     )
+            if not stable:
+                logger.warning(
+                    "[PrivateCompanion] 生图参考图来源已拒绝: source=%s",
+                    _single_line(reference_path, 200),
+                )
+                return json.dumps(
+                    {
+                        "status": "invalid_reference",
+                        "success": False,
+                        "generated": False,
+                        "sent": False,
+                        "message": "这张参考图不能使用。参考图只支持当前消息里的图片、插件数据目录内的图片，或公网图片链接。",
+                        "must_not_claim_sent": True,
+                        "retryable": False,
+                    },
+                    ensure_ascii=False,
+                )
+            reference_path = stable
         if intent_kind == "edit" and not reference_path:
             context_resolver = getattr(self, "_photo_reference_image_from_command_context", None)
             if callable(context_resolver):
@@ -3084,6 +3103,9 @@ class LlmToolActionsMixin:
     async def _pc_relay_message_impl(self, event: AstrMessageEvent, **kwargs) -> str:
         if not self.enable_atrelay_tools:
             return json.dumps({"status": "disabled", "message": "跨会话转述工具未启用"}, ensure_ascii=False)
+        authorized, _requester_id = self._atrelay_tool_authorization(event)
+        if not authorized:
+            return json.dumps({"status": "forbidden", "message": "跨会话转述仅允许主人使用"}, ensure_ascii=False)
         destination_raw = _single_line(
             kwargs.get("destination")
             or kwargs.get("target_scope")
@@ -3173,6 +3195,9 @@ class LlmToolActionsMixin:
             if group_result.get("status") != "success":
                 return json.dumps(group_result, ensure_ascii=False)
             group_id = _single_line(group_result.get("group_id"), 40)
+            group_guard = self._atrelay_target_group_allowed(group_id, event)
+            if group_guard:
+                return json.dumps({"status": "forbidden", "message": group_guard}, ensure_ascii=False)
             send_text = await self._rewrite_atrelay_message_with_llm(
                 event,
                 destination="group",
@@ -3320,6 +3345,9 @@ class LlmToolActionsMixin:
     async def _pc_send_to_group_impl(self, event: AstrMessageEvent, **kwargs) -> str:
         if not self.enable_atrelay_tools:
             return "发送失败：跨群转述工具未启用"
+        authorized, _requester_id = self._atrelay_tool_authorization(event)
+        if not authorized:
+            return "发送失败：跨会话转述仅允许主人使用"
         group_id = kwargs.get("group_id") or kwargs.get("group") or kwargs.get("target_group") or ""
         message = kwargs.get("message") or kwargs.get("text") or kwargs.get("content") or kwargs.get("msg") or ""
         at_user = kwargs.get("at_user") or kwargs.get("at") or kwargs.get("target_user") or kwargs.get("user_id") or ""
@@ -3329,6 +3357,9 @@ class LlmToolActionsMixin:
         relay_mode = kwargs.get("relay_mode") or kwargs.get("mode") or ""
         sensitive_confirmed = kwargs.get("sensitive_confirmed", kwargs.get("confirmed", False))
         target_group = _single_line(group_id, 40)
+        group_guard = self._atrelay_target_group_allowed(target_group, event)
+        if group_guard:
+            return group_guard
         text = self._normalize_atrelay_text(message, limit=800)
         relay_mode_normalized = self._normalize_atrelay_relay_mode(relay_mode)
         if not target_group.isdigit():
@@ -3393,6 +3424,9 @@ class LlmToolActionsMixin:
     async def _pc_send_to_private_user_impl(self, event: AstrMessageEvent, **kwargs) -> str:
         if not self.enable_atrelay_tools:
             return "发送失败：跨群转述工具未启用"
+        authorized, _requester_id = self._atrelay_tool_authorization(event)
+        if not authorized:
+            return "发送失败：跨会话转述仅允许主人使用"
         user_id = kwargs.get("user_id") or kwargs.get("qq") or kwargs.get("target_user") or kwargs.get("target") or ""
         message = kwargs.get("message") or kwargs.get("text") or kwargs.get("content") or kwargs.get("msg") or ""
         relay_mode = kwargs.get("relay_mode") or kwargs.get("mode") or ""
@@ -3507,6 +3541,9 @@ class LlmToolActionsMixin:
     async def _pc_schedule_group_relay_impl(self, event: AstrMessageEvent, **kwargs) -> str:
         if not self.enable_atrelay_tools:
             return "挂起失败：跨群转述工具未启用"
+        authorized, _requester_id = self._atrelay_tool_authorization(event)
+        if not authorized:
+            return "挂起失败：跨会话转述仅允许主人使用"
         group_id = kwargs.get("group_id") or kwargs.get("group") or kwargs.get("target_group") or ""
         at_user = kwargs.get("at_user") or kwargs.get("target_user") or kwargs.get("user_id") or kwargs.get("name") or kwargs.get("nickname") or ""
         message = kwargs.get("message") or kwargs.get("text") or kwargs.get("content") or kwargs.get("msg") or ""
@@ -3514,6 +3551,9 @@ class LlmToolActionsMixin:
         sensitive_confirmed = kwargs.get("sensitive_confirmed", kwargs.get("confirmed", False))
         expire_hours = kwargs.get("expire_hours", kwargs.get("ttl_hours", 24))
         target_group = _single_line(group_id, 40) or self._extract_group_id_from_event(event)
+        group_guard = self._atrelay_target_group_allowed(target_group, event)
+        if group_guard:
+            return group_guard.replace("发送失败", "挂起失败", 1)
         text = self._normalize_atrelay_text(message, limit=800)
         if not target_group.isdigit():
             return "挂起失败：群号格式不正确"
