@@ -123,6 +123,7 @@ from .helpers import (
 )
 from .config_migration import migrate_flat_config_into_schema_groups
 from .bot_personal_contract import capability_descriptor, contract_self_check
+from .bot_personal_outbox import BotPersonalOutbox
 from .person_context_contract import (
     CONTRACT_NAME as PERSON_CONTRACT_NAME,
     CONTRACT_VERSION as PERSON_CONTRACT_VERSION,
@@ -236,6 +237,7 @@ from .proactive_engine import ProactiveEngineMixin
 from .proactive_message import ProactiveMessageMixin
 from .proactive_chat_runtime_bridge import ProactiveChatRuntimeBridge
 from .daily_state import DailyStateMixin
+from .agenda_runtime import AgendaRuntimeMixin
 from .scene_context import SceneContextMixin
 from .state_views import StateViewsMixin
 from .interaction_utils import InteractionUtilsMixin
@@ -999,6 +1001,7 @@ class PrivateCompanionPlugin(
     SceneContextMixin,
     ProactiveMessageMixin,
     DailyStateMixin,
+    AgendaRuntimeMixin,
     StateViewsMixin,
     InteractionUtilsMixin,
     LlmToolActionsMixin,
@@ -2216,6 +2219,10 @@ class PrivateCompanionPlugin(
         self._qzone_last_bot = None
         startup_load_started = time.perf_counter()
         self.data = self._load_data_sync()
+        self._bot_personal_outbox = BotPersonalOutbox(
+            self.data,
+            save=lambda: self._schedule_data_save(delay=0.5),
+        )
         self.unified_person_registry = UnifiedPersonRegistry(self.data)
         self._apply_tts_runtime_overrides()
         load_elapsed_ms = int((time.perf_counter() - startup_load_started) * 1000)
@@ -2618,6 +2625,10 @@ class PrivateCompanionPlugin(
         self._install_send_message_to_user_tool_sanitizer()
         self._schedule_default_persona_prompt_refresh()
         needs_startup_save = False
+        agenda_before = bool(getattr(self, "_agenda_migration_dirty", False))
+        self._agenda_prepare_store()
+        if getattr(self, "_agenda_migration_dirty", False) and not agenda_before:
+            needs_startup_save = True
         async with self._data_lock:
             changed = False
             raw_users = self.data.get("users") if isinstance(self.data, dict) else None
@@ -11415,6 +11426,14 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                 "disabled" if existing_user_disabled else "not_target",
             )
             return
+        self._record_c3_inbound_activity(
+            event,
+            text=text,
+            received_ts=received_ts,
+            user_id=canonical_user_id or user_id,
+            sender_id=user_id,
+            sender_name=sender_display_name,
+        )
         await self._cancel_activity_followup_on_user_return(
             canonical_user_id or user_id,
             trigger_message_id=self._event_message_id(event),
@@ -12136,6 +12155,61 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             asyncio.create_task(self._maybe_refresh_companion_memory(user_id, user_snapshot))
             asyncio.create_task(self._maybe_refresh_dialogue_episode(user_id, user_snapshot))
 
+    def _record_c3_inbound_activity(
+        self,
+        event: AstrMessageEvent,
+        *,
+        text: str,
+        received_ts: float,
+        user_id: str = "",
+        group_id: str = "",
+        sender_id: str = "",
+        sender_name: str = "",
+    ) -> dict[str, Any] | None:
+        """Feed the C3 local activity aggregator without changing the reply path."""
+        if not _single_line(text, 400):
+            return None
+        capture = getattr(self, "_agenda_capture_inbound_message", None)
+        if not callable(capture):
+            return None
+        scope = "group" if _single_line(group_id, 80) else "private"
+        subject_id = _single_line(group_id or user_id, 120)
+        conversation_id = f"{scope}:{subject_id}" if subject_id else scope
+        source_ref = _single_line(self._event_message_id(event), 160)
+        if not source_ref:
+            source_ref = _single_line(getattr(event, "unified_msg_origin", ""), 180)
+        if not source_ref:
+            source_ref = f"{conversation_id}:{int(received_ts)}"
+        try:
+            event_time = self._environment_fromtimestamp(received_ts)
+        except Exception:
+            event_time = datetime.fromtimestamp(received_ts).astimezone()
+        try:
+            result = capture(
+                text=_single_line(text, 400),
+                event_time=event_time,
+                source_ref=source_ref,
+                conversation_id=conversation_id,
+                participant=_single_line(sender_name or sender_id or "user", 120),
+                message_count=1,
+                visibility="group" if scope == "group" else "private",
+            )
+            if isinstance(result, dict):
+                result["scope"] = scope
+            if result is not None and scope == "private":
+                recorder = getattr(self, "_memory_companion_record_observed_activity", None)
+                if callable(recorder):
+                    asyncio.create_task(recorder(result))
+            return result
+        except Exception as exc:
+            logger.debug(
+                "[PrivateCompanion] C3 活动捕获失败,已放行原消息: scope=%s id=%s error=%s",
+                scope,
+                subject_id or "-",
+                _single_line(exc, 160),
+            )
+            return None
+
     async def _capture_group_observation_event(
         self,
         event: AstrMessageEvent,
@@ -12247,6 +12321,14 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             sender_id=sender_id,
             sender_name=self._sender_display_name(event),
             text=text,
+        )
+        self._record_c3_inbound_activity(
+            event,
+            text=text,
+            received_ts=_now_ts(),
+            group_id=group_id,
+            sender_id=sender_id,
+            sender_name=self._sender_display_name(event),
         )
         self._start_group_image_understanding(
             event,
