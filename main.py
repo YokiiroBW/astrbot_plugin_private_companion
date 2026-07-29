@@ -122,6 +122,14 @@ from .helpers import (
     _today_key,
 )
 from .config_migration import migrate_flat_config_into_schema_groups
+from .bot_personal_contract import capability_descriptor, contract_self_check
+from .plugin_identity import (
+    PLUGIN_ID,
+    PLUGIN_VERSION,
+    is_module_path_for_package,
+    plugin_identity_snapshot,
+)
+from .runtime_compat import probe_runtime_capabilities
 from .user_rest_gate import UserRestGateMixin
 from .busy_reply_gate import BusyReplyGateMixin
 from .memory_companion_adapter import MemoryCompanionAdapterMixin
@@ -1030,6 +1038,23 @@ class PrivateCompanionPlugin(
         self._external_realtime_activities: dict[str, dict[str, Any]] = {}
         self.config = config
         c = config
+        self.plugin_identity = plugin_identity_snapshot()
+        self.runtime_capabilities = probe_runtime_capabilities(
+            context=context,
+            plugin_name=PLUGIN_ID,
+            plugin_version=PLUGIN_VERSION,
+        )
+        contract_issues = tuple(contract_self_check())
+        self.bot_personal_capabilities = capability_descriptor(available=not contract_issues, read_only=False)
+        self.bot_personal_capabilities.update(
+            {
+                "state": "ready" if not contract_issues else "degraded",
+                "degraded": bool(contract_issues),
+                "warnings": list(contract_issues),
+            }
+        )
+        if contract_issues:
+            logger.warning("[PrivateCompanion] Bot Personal 合同自检降级: %s", ";".join(contract_issues))
         self.data_dir = StarTools.get_data_dir(PLUGIN_NAME)
         os.makedirs(self.data_dir, exist_ok=True)
         self.data_file = os.path.join(self.data_dir, "companions.json")
@@ -2167,6 +2192,15 @@ class PrivateCompanionPlugin(
         self.page_api = None
         self._register_page_api_if_available()
 
+    def plugin_identity_status(self) -> dict[str, Any]:
+        return dict(self.plugin_identity)
+
+    def runtime_compatibility_status(self) -> dict[str, Any]:
+        return self.runtime_capabilities.to_dict()
+
+    def bot_personal_capability_status(self) -> dict[str, Any]:
+        return dict(self.bot_personal_capabilities)
+
     def _sqlite_wal_candidate_paths(self) -> list[Path]:
         data_root = Path(get_astrbot_data_path())
         candidates = [
@@ -2320,7 +2354,7 @@ class PrivateCompanionPlugin(
             repaired = 0
             for handler in list(star_handlers_registry):
                 handler_module_path = str(getattr(handler, "handler_module_path", "") or "")
-                if not handler_module_path.startswith(package_prefix):
+                if not is_module_path_for_package(handler_module_path, package_prefix):
                     continue
                 handler_name = str(getattr(handler, "handler_name", "") or "")
                 if not handler_name:
