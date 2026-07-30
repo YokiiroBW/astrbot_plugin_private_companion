@@ -43,6 +43,12 @@ class PrivateCompanionPageApiUsersGroupsMixin:
             if not isinstance(user, dict):
                 return self._error("用户不存在")
             detail = self._user_summary(user_id, user)
+            detail["relationship_panel"] = self._relationship_panel(
+                user_id,
+                user,
+                relationship_stage=str(detail.get("relationship_stage") or ""),
+                worldbook_member=worldbook_member,
+            )
             route_status_getter = getattr(self.plugin, "_private_delivery_route_status", None)
             delivery_route = route_status_getter(user_id, user) if callable(route_status_getter) else {}
             detail.update(

@@ -136,6 +136,11 @@ from .person_context_contract import (
 from .unified_person_registry import UnifiedPersonRegistry
 from .context_orchestration import build_context, project_context
 from .p4_shadow import build_p4_shadow
+from .p4_affinity_confinement import apply_legacy_relationship_delta
+from .p4_live_runtime import decide_live_request
+from .p4_runtime_gate import SAFE_CONFINEMENT_REPLY
+from .p6_readonly_projection import build_p6_readonly_status
+from .reply_temperature import compose_reply_temperature
 from .plugin_identity import (
     PLUGIN_ID,
     PLUGIN_VERSION,
@@ -394,6 +399,13 @@ class PrivateCompanionExtensionAPI:
 
     def get_unified_person_projection(self, person_id: str) -> dict[str, Any] | None:
         return self._plugin.get_unified_person_projection(person_id)
+
+    def get_p6_readonly_status(self) -> dict[str, Any]:
+        """Expose bounded Unified Person counts without an authority surface."""
+        try:
+            return build_p6_readonly_status(self._plugin._unified_person_registry_status())
+        except Exception:
+            return build_p6_readonly_status(None)
 
     def get_unified_person_context(self, event: Any | None = None) -> dict[str, Any]:
         return self._plugin.build_unified_person_context(event)
@@ -1275,6 +1287,7 @@ class PrivateCompanionPlugin(
             self._legacy_enabled_config_disabled = legacy_enabled_value is False
         # 插件启停只交给 AstrBot 官方插件开关；旧版配置里的 enabled 已废弃，避免残留 false 误关整套链路。
         self.enabled = True
+        self.enable_p4_b_legacy_score_isolation = self._cfg_bool(c, "enable_p4_b_legacy_score_isolation", False)
         self.enable_proactive_only_mode = self._cfg_bool(c, "enable_proactive_only_mode", False)
         self.proactive_intensity_preset = self._normalize_proactive_intensity_preset(
             self._cfg_str(c, "proactive_intensity_preset", "off", "off")
@@ -2413,6 +2426,9 @@ class PrivateCompanionPlugin(
             "registry": self.unified_person_registry.status(),
         }
 
+    def _unified_person_registry_status(self) -> dict[str, Any]:
+        return self.unified_person_registry.status()
+
     def _unified_person_event_identity(
         self,
         event: Any | None = None,
@@ -2490,6 +2506,106 @@ class PrivateCompanionPlugin(
 
     def get_unified_person_projection(self, person_id: str) -> dict[str, Any] | None:
         return self.unified_person_registry.read_projection(person_id)
+
+    def read_p4_effect_state(self, person_id: str) -> dict[str, Any]:
+        return self.unified_person_registry.read_p4_effect_state(person_id)
+
+    def read_p4_live_state(self, person_id: str) -> dict[str, Any]:
+        return self.unified_person_registry.read_p4_live_state(person_id)
+
+    def _p4_b_apply_legacy_relationship_delta(self, user: dict[str, Any], delta: int, *, reason_code: str = "") -> bool:
+        del reason_code
+        return apply_legacy_relationship_delta(
+            user,
+            delta,
+            isolate=bool(getattr(self, "enable_p4_b_legacy_score_isolation", False)),
+        )
+
+    def _p4_live_state_for_event(self, event: Any) -> dict[str, Any] | None:
+        try:
+            if not bool(event.is_private_chat()):
+                return None
+        except Exception:
+            return None
+        resolution = self.resolve_unified_person_for_event(event)
+        if resolution.get("state") != "resolved":
+            return None
+        person_id = _single_line(resolution.get("person_id"), 160)
+        if not person_id:
+            return None
+        result = self.read_p4_live_state(person_id)
+        if result.get("ok") is not True:
+            return {"_p4_live_invalid": True}
+        return result.get("state")
+
+    def _bounded_p4_reply_temperature_signals(self, event: Any) -> dict[str, Any]:
+        """Return transient, bounded advisory inputs for the P4 reply projection."""
+        data = getattr(self, "data", None)
+        daily_state = data.get("daily_state") if isinstance(data, dict) else None
+        energy = daily_state.get("energy") if isinstance(daily_state, dict) else None
+        if (
+            isinstance(energy, bool)
+            or not isinstance(energy, (int, float))
+            or not math.isfinite(float(energy))
+        ):
+            energy = None
+        else:
+            energy = max(0, min(100, energy))
+        mood = ""
+        if isinstance(daily_state, dict):
+            mood = _single_line(daily_state.get("mood_bias") or daily_state.get("mood"), 64)
+
+        schedule_parts: list[str] = []
+        segment_getter = getattr(self, "_current_detail_segment_for_update", None)
+        if callable(segment_getter):
+            try:
+                segment = segment_getter()
+            except Exception:
+                segment = None
+            if isinstance(segment, dict):
+                schedule_parts.extend(
+                    _single_line(segment.get(key), 80)
+                    for key in ("title", "name", "summary", "activity", "location")
+                    if _single_line(segment.get(key), 80)
+                )
+        if not schedule_parts and isinstance(data, dict):
+            try:
+                current_item = self._get_current_plan_item(data.get("daily_plan", {}))
+            except Exception:
+                current_item = None
+            if isinstance(current_item, dict):
+                schedule_parts.extend(
+                    _single_line(current_item.get(key), 80)
+                    for key in ("title", "name", "summary", "activity", "location")
+                    if _single_line(current_item.get(key), 80)
+                )
+
+        return {
+            "energy": energy,
+            "mood": mood or None,
+            "schedule": " ".join(schedule_parts)[:240] or None,
+            "context": _single_line(getattr(event, "message_str", ""), 280) or None,
+        }
+
+    def record_p4_effect_event(
+        self,
+        person_id: str,
+        event: dict[str, Any],
+        *,
+        operation_id: str,
+        actor_id: str = "system",
+    ) -> dict[str, Any]:
+        result = self.unified_person_registry.record_p4_effect_event(
+            person_id,
+            event,
+            operation_id=operation_id,
+            actor_id=actor_id,
+        )
+        if result.get("ok") and result.get("changed"):
+            saver = getattr(self, "_schedule_data_save", None)
+            if callable(saver):
+                saver()
+        return result
 
     def resolve_unified_person_for_event(self, event: Any | None = None) -> dict[str, Any]:
         identity = self._unified_person_event_identity(event)
@@ -8972,7 +9088,7 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                     str(user.get("last_proactive_action") or "message"),
                     text,
                 )
-                user["relationship_score"] = _safe_int(user.get("relationship_score"), 0) + 2
+                self._p4_b_apply_legacy_relationship_delta(user, 2, reason_code="proactive_reply")
                 user["awaiting_reply_since"] = 0
                 user["last_reply_at"] = received_ts
                 user["last_private_reply_at"] = received_ts
@@ -9226,6 +9342,52 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             source="guard",
             mode="private" if self._safe_event_is_private(event) else "group",
         )
+
+    @filter.on_llm_request(priority=-30000)
+    async def enforce_p4_live_confinement_before_enrichment(self, event: AstrMessageEvent, req: ProviderRequest, *args, **kwargs):
+        """Block only an already-resolved private person with an invalid or active P4 state."""
+        if self is None or req is None or not bool(getattr(self, "enabled", False)):
+            return
+        state = self._p4_live_state_for_event(event)
+        decision = decide_live_request(state)
+        if decision.get("decision") == "skip":
+            return
+        if decision.get("decision") == "block":
+            # This runs before P5/Memory and the enrichment collectors.  Leave
+            # no request route to original prompt, tool, bridge, or context data.
+            for attribute, value in (
+                ("system_prompt", SAFE_CONFINEMENT_REPLY),
+                ("prompt", ""),
+                ("contexts", []),
+                ("extra_user_content_parts", []),
+                ("func_tool", None),
+                ("tools", []),
+                ("images", []),
+                ("image_urls", []),
+            ):
+                try:
+                    setattr(req, attribute, value)
+                except Exception:
+                    pass
+            try:
+                setattr(event, "private_companion_p4_blocked", True)
+                setattr(event, "private_companion_p4_block_code", decision.get("code", "p4_state_invalid"))
+            except Exception:
+                pass
+            await self._reply(event, SAFE_CONFINEMENT_REPLY)
+            event.stop_event()
+            return
+        temperature = compose_reply_temperature(
+            decision.get("warmth_projection", {}).get("tier"),
+            **self._bounded_p4_reply_temperature_signals(event),
+        )
+        try:
+            setattr(req, "_private_companion_reply_temperature", temperature)
+        except Exception:
+            pass
+        instruction = _single_line(temperature.get("instruction"), 240)
+        if instruction and hasattr(req, "system_prompt"):
+            req.system_prompt = f"{str(getattr(req, 'system_prompt', '') or '').rstrip()}\n\n[Reply boundary]\n{instruction}"
 
     @filter.on_llm_request(priority=-22000)
     async def prepare_p5_memory_attestation(self, event: AstrMessageEvent, req: ProviderRequest, *args, **kwargs):
@@ -11868,7 +12030,7 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                 )
             rest_silence_applied = self._apply_user_rest_silence_from_message(fast_user, safe_text or text, now=received_ts)
             fast_user["inbound_count"] = _safe_int(fast_user.get("inbound_count"), 0) + 1
-            fast_user["relationship_score"] = _safe_int(fast_user.get("relationship_score"), 0) + 1
+            self._p4_b_apply_legacy_relationship_delta(fast_user, 1, reason_code="fast_inbound")
             fast_user["episode_message_count"] = _safe_int(fast_user.get("episode_message_count"), 0, 0) + 1
             if _safe_float(fast_user.get("awaiting_reply_since"), 0) > 0:
                 fast_user["reply_count"] = _safe_int(fast_user.get("reply_count"), 0) + 1
@@ -11877,7 +12039,7 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                     str(fast_user.get("last_proactive_action") or "message"),
                     text,
                 )
-                fast_user["relationship_score"] = _safe_int(fast_user.get("relationship_score"), 0) + 2
+                self._p4_b_apply_legacy_relationship_delta(fast_user, 2, reason_code="fast_proactive_reply")
                 fast_user["awaiting_reply_since"] = 0
                 fast_user["last_reply_at"] = received_ts
                 fast_user["last_private_reply_at"] = received_ts
@@ -11890,7 +12052,7 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             if fast_user_is_owner:
                 self._handle_meal_care_inbound(fast_user, safe_text or text, now=received_ts)
             if fast_user_is_owner and self._apply_interaction_warmth_to_state(text, fast_user):
-                fast_user["relationship_score"] = _safe_int(fast_user.get("relationship_score"), 0) + 1
+                self._p4_b_apply_legacy_relationship_delta(fast_user, 1, reason_code="fast_interaction_warmth")
             self._schedule_data_save()
             if (
                 rest_silence_applied
@@ -12206,7 +12368,7 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             self._note_morning_greeting_reply(user, now=received_ts or _now_ts())
             if text:
                 user["inbound_count"] = _safe_int(user.get("inbound_count"), 0) + 1
-            user["relationship_score"] = _safe_int(user.get("relationship_score"), 0) + 1
+            self._p4_b_apply_legacy_relationship_delta(user, 1, reason_code="inbound")
             suspended = user.get("suspended_proactive")
             if (
                 isinstance(suspended, dict)
@@ -12226,7 +12388,7 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                     str(user.get("last_proactive_action") or "message"),
                     text,
                 )
-                user["relationship_score"] = _safe_int(user.get("relationship_score"), 0) + 2
+                self._p4_b_apply_legacy_relationship_delta(user, 2, reason_code="proactive_reply")
                 user["awaiting_reply_since"] = 0
                 user["last_reply_at"] = _now_ts()
                 user["last_private_reply_at"] = user["last_reply_at"]
@@ -12333,10 +12495,10 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                     }
             care_feedback_applied = bool(text) and user_is_owner and self._apply_care_feedback_to_state(text)
             if care_feedback_applied:
-                user["relationship_score"] = _safe_int(user.get("relationship_score"), 0) + 2
+                self._p4_b_apply_legacy_relationship_delta(user, 2, reason_code="care_feedback")
             interaction_warmth_applied = bool(text) and is_target_user and user_is_owner and self._apply_interaction_warmth_to_state(text, user)
             if interaction_warmth_applied:
-                user["relationship_score"] = _safe_int(user.get("relationship_score"), 0) + 1
+                self._p4_b_apply_legacy_relationship_delta(user, 1, reason_code="interaction_warmth")
             schedule_adjustment_applied = (
                 bool(text)
                 and is_target_user
@@ -12344,9 +12506,9 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                 and self._record_schedule_adjustment_from_interaction(text, user)
             )
             if schedule_adjustment_applied:
-                user["relationship_score"] = _safe_int(user.get("relationship_score"), 0) + 1
+                self._p4_b_apply_legacy_relationship_delta(user, 1, reason_code="schedule_adjustment")
             if food_feedback_applied:
-                user["relationship_score"] = _safe_int(user.get("relationship_score"), 0) + 1
+                self._p4_b_apply_legacy_relationship_delta(user, 1, reason_code="food_feedback")
 
             response = ""
             if is_target_user:
