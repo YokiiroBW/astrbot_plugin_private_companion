@@ -5943,6 +5943,7 @@ const setupGuideAdvancedItems = {
         { key: "external_image_download_proxy", type: "text", label: "在线结果下载代理", placeholder: "http://127.0.0.1:7890", showWhen: (draft) => photoSettingVisibleForValues("external_image_download_proxy", draft) },
         { key: "external_image_download_use_environment_proxy", type: "bool", label: "结果下载使用系统代理", description: "仅影响在线生图结果 URL 的下载。", showWhen: (draft) => photoSettingVisibleForValues("external_image_download_use_environment_proxy", draft) },
         { key: "enable_photo_reference_image", type: "bool", kind: "feature", label: "启用参考图一致性", description: "可选。开启后自拍/头像/角色表情包会自动使用人设参考图或今日穿搭图保持外观；不需要稳定外观时可以关闭。", showWhen: (draft) => photoSettingVisibleForValues("enable_photo_reference_image", draft) },
+        { key: "enable_p5_structured_reference_assets", type: "bool", kind: "feature", label: "受管结构化参考素材（Q5）", description: "默认关闭。只允许管理员登记且哈希校验通过的本地图片进入受控参考输入；聊天图、引用图、URL 和旧图库不会自动获得多图权限。", showWhen: (draft) => photoSettingVisibleForValues("enable_p5_structured_reference_assets", draft) },
         { key: "photo_persona_reference_image_path", type: "text", label: "人设参考图路径/URL", placeholder: "C:\\path\\role.png 或 https://...", description: "仅在参考图一致性开启时使用；本地路径和图片 URL 都可以。", showWhen: (draft) => photoSettingVisibleForValues("photo_persona_reference_image_path", draft) },
         { key: "photo_reference_library", type: "textarea", label: "带注释的参考图库", placeholder: "C:\\path\\home.png || 居家服，在家、卧室、睡前使用\nC:\\path\\outdoor.png || 外出服，逛街、通勤时使用", description: "一行一张。Bot 会根据最终场景选择一张；今日穿搭图只在场景确实匹配时参与选择。", showWhen: (draft) => photoSettingVisibleForValues("photo_reference_library", draft) },
         { key: "enable_group_nsfw_private_fallback", type: "bool", kind: "setting", label: "群聊成图安全审核与私聊回退", description: "可选。安全图正常发群；任何不适合群内发送、无法确认或审核不可用的图都只尝试私聊原请求者。没有可用识图模型时不会群发。" },
@@ -20647,6 +20648,9 @@ function photoSettingVisibleForValues(settingKey, values = {}) {
     return onlineBackends.has(backend);
   }
   if (settingKey === "enable_photo_reference_image") return backend !== "sdgen";
+  if (settingKey === "enable_p5_structured_reference_assets") {
+    return backend !== "sdgen" && enabled("enable_photo_reference_image");
+  }
   if (["photo_persona_reference_image_path", "photo_reference_library"].includes(settingKey)) {
     return backend !== "sdgen" && enabled("enable_photo_reference_image");
   }
@@ -22115,6 +22119,41 @@ function photoReferenceManagerCard(item, index) {
   `;
 }
 
+function structuredReferenceAssetStatusHtml() {
+  const structured = state.photoReferenceLibraryStatus?.structured_assets || {};
+  const items = Array.isArray(structured.items) ? structured.items : [];
+  const enabled = Boolean(structured.enabled);
+  const capacity = Number.isFinite(Number(structured.backend_capacity)) ? Number(structured.backend_capacity) : 0;
+  const backend = String(structured.backend || "auto");
+  const summary = enabled
+    ? `${items.filter((item) => item.valid).length} / ${items.length} 项通过校验 · 当前后端容量 ${capacity}`
+    : "功能关闭；不会向任何生图后端提交受管素材";
+  return `
+    <section class="structured-reference-status" aria-labelledby="structuredReferenceTitle">
+      <header>
+        <div>
+          <span>Q5 受管素材</span>
+          <h3 id="structuredReferenceTitle">结构化参考输入状态</h3>
+          <small>${escapeHtml(summary)}</small>
+        </div>
+        <span class="structured-reference-backend">${escapeHtml(backend)}</span>
+      </header>
+      ${items.length ? `
+        <div class="structured-reference-assets">
+          ${items.map((item) => `
+            <div>
+              <b>${escapeHtml(String(item.id || "未命名素材"))}</b>
+              <span>${escapeHtml(String(item.role || "未知职责"))}</span>
+              <small class="${item.valid ? "is-ok" : "is-error"}">${escapeHtml(item.valid ? "校验通过" : String(item.status || "校验失败"))}</small>
+            </div>
+          `).join("")}
+        </div>
+      ` : `<p class="structured-reference-empty">尚未登记受管素材。请在设置中登记受管目录内的文件与 SHA-256。</p>`}
+      <p class="structured-reference-note">此处不会显示文件路径、URL、SHA-256 或一次性授权票据。</p>
+    </section>
+  `;
+}
+
 function photoReferenceManagerPageHtml(open) {
   const items = photoReferenceManagerItems();
   const personaSource = currentPhotoPersonaReferenceValue();
@@ -22138,6 +22177,8 @@ function photoReferenceManagerPageHtml(open) {
           <button type="button" class="feature-param-save" data-photo-reference-save>保存图库</button>
         </div>
       </header>
+
+      ${structuredReferenceAssetStatusHtml()}
 
       <section class="photo-reference-persona" aria-labelledby="photoReferencePersonaTitle">
         <div>

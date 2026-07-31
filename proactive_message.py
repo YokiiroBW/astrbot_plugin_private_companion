@@ -109,6 +109,12 @@ from .dreaming import (
     recent_diary_tags,
     weighted_unique_fragment_sample,
 )
+from .reference_asset_gate import (
+    MAX_INPUT_ASSETS,
+    ReferenceAssetGate,
+    ReferenceAssetPlan,
+    ReferenceAssetTicket,
+)
 from .helpers import (
     _date_key,
     _normalize_outbound_punctuation_flow,
@@ -9952,6 +9958,33 @@ Output:
             )
             reference_image_path = _path_text(reference_candidate.get("path"), 1000)
 
+        structured_reference_gate, structured_reference_plan, structured_reference_status = (
+            self._q5_prepare_structured_reference_plan(
+                generation_id=trace_id,
+                workflow_kind=workflow_kind,
+                prompt_text=original_prompt_text or base_prompt,
+                reference_candidate=reference_candidate,
+            )
+        )
+        if structured_reference_plan and structured_reference_plan.primary_asset:
+            primary = structured_reference_plan.primary_asset
+            reference_image_path = str(primary.path)
+            reference_candidate = self._normalize_photo_reference_candidate_metadata(
+                {
+                    "id": primary.asset_id,
+                    "path": str(primary.path),
+                    "source": "q5_managed_asset",
+                    "kind": "managed_asset",
+                    "note": "管理员登记并校验的受管身份参考素材",
+                    "reference_roles": [item.role for item in structured_reference_plan.assets],
+                    "outfit_lock_default": any(
+                        item.role == "outfit" and item.outfit_lock_default
+                        for item in structured_reference_plan.assets
+                    ),
+                    "metadata_source": "q5_reference_asset_gate",
+                }
+            )
+
         wardrobe = self._resolve_photo_wardrobe_decision(
             workflow_kind=workflow_kind,
             prompt_text=original_prompt_text or base_prompt,
@@ -10045,6 +10078,13 @@ Output:
             preset_section=preset_section,
             continuity_section=continuity_section,
         )
+        if structured_reference_plan and structured_reference_plan.prompt_constraint:
+            prompt_sections["managed_reference_constraints"] = structured_reference_plan.prompt_constraint
+            prompt_text = self._photo_prompt_clip(
+                f"{prompt_text}\n\n{structured_reference_plan.prompt_constraint}",
+                3600,
+                preserve_tail=True,
+            )
         conflicts = self._detect_photo_prompt_conflicts(prompt_text, wardrobe)
         if conflicts:
             prompt_text = self._append_photo_prompt_conflict_resolution(prompt_text, wardrobe, conflicts)
@@ -10086,6 +10126,7 @@ Output:
         logger.info(
             "[PrivateCompanion] 生图开始: trace=%s session=%s kind=%s presets=%s prompt_chars=%s prompt_hash=%s prompt_debug=%s "
             "reference=%s reference_exists=%s reference_id=%s reference_kind=%s reference_roles=%s "
+            "q5_reference_assets=%s q5_reference_status=%s "
             "wardrobe_mode=%s wardrobe_category=%s outfit_locked=%s daily_outfit_removed=%s continuity_reference=%s "
             "image_size=%s prompt_preview_chars=%s prompt_preview=%s %s",
             trace_id,
@@ -10100,6 +10141,8 @@ Output:
             _single_line(reference_candidate.get("id"), 60) or "-",
             _single_line(reference_candidate.get("kind"), 40) or "-",
             ",".join(reference_candidate.get("reference_roles") or []) or "-",
+            ",".join(item.asset_id for item in structured_reference_plan.assets) if structured_reference_plan else "-",
+            structured_reference_status,
             wardrobe.mode or "none",
             wardrobe.category or "none",
             wardrobe.lock_outfit,
@@ -10179,6 +10222,30 @@ Output:
             )
             return backend, image_path, note
 
+        def single_image_reference_for_backend(backend_name: str) -> str:
+            if structured_reference_plan is None:
+                return reference_image_path
+            paths, status = self._q5_single_image_ticket_paths(
+                structured_reference_gate,
+                structured_reference_plan,
+                generation_id=trace_id,
+                backend=backend_name,
+            )
+            if paths:
+                return paths[0]
+            logger.warning(
+                "[PrivateCompanion] Q5 单图参考素材未获授权: trace=%s backend=%s status=%s",
+                trace_id,
+                _single_line(backend_name, 30),
+                status,
+            )
+            return ""
+
+        def comfyui_reference_ticket() -> ReferenceAssetTicket | None:
+            if structured_reference_gate is None or structured_reference_plan is None:
+                return None
+            return structured_reference_gate.issue(structured_reference_plan, backend="comfyui")
+
         if reference_image_path and not reference_exists:
             return finish("参考图", "", f"参考图路径不可用或文件不存在：{_single_line(reference_image_path, 160)}")
 
@@ -10196,6 +10263,10 @@ Output:
                 prompt_text,
                 session_key=session_key,
                 reference_image_path=reference_image_path,
+                reference_asset_gate=structured_reference_gate,
+                reference_asset_ticket=comfyui_reference_ticket(),
+                generation_id=trace_id,
+                structured_reference_count=len(structured_reference_plan.assets) if structured_reference_plan else 0,
             )
             return finish(
                 "ComfyUI",
@@ -10206,7 +10277,7 @@ Output:
         if preferred == "sdgen":
             if not self._sdgen_photo_available():
                 return finish("SDGen", "", "SDGen 插件不可用或未配置")
-            if reference_image_path:
+            if reference_image_path and structured_reference_plan is None:
                 return finish("SDGen", "", "SDGen 后端不支持参考图输入，请改用在线参考图接口或 ComfyUI images=1 自拍工作流")
             busy_state = self._local_photo_generation_busy_state(force_refresh=True)
             if busy_state:
@@ -10223,7 +10294,7 @@ Output:
                 prompt_text,
                 session_key=session_key,
                 workflow_kind=workflow_kind,
-                reference_image_path=reference_image_path,
+                reference_image_path="" if structured_reference_plan else reference_image_path,
                 image_size=image_size,
             )
             if image_path:
@@ -10243,7 +10314,7 @@ Output:
             image_path, note = await self._run_external_photo_generation(
                 prompt_text,
                 session_key=session_key,
-                reference_image_path=reference_image_path,
+                reference_image_path=single_image_reference_for_backend("external"),
                 image_size=image_size,
             )
             if image_path:
@@ -10264,7 +10335,7 @@ Output:
             image_path, note = await self._run_external_photo_generation(
                 prompt_text,
                 session_key=session_key,
-                reference_image_path=reference_image_path,
+                reference_image_path=single_image_reference_for_backend("external"),
                 image_size=image_size,
             )
             if image_path:
@@ -10292,6 +10363,10 @@ Output:
                         prompt_text,
                         session_key=session_key,
                         reference_image_path=reference_image_path,
+                        reference_asset_gate=structured_reference_gate,
+                        reference_asset_ticket=comfyui_reference_ticket(),
+                        generation_id=trace_id,
+                        structured_reference_count=len(structured_reference_plan.assets) if structured_reference_plan else 0,
                     )
                     if image_path:
                         return finish(
@@ -10308,7 +10383,7 @@ Output:
         else:
             comfyui_note = "ComfyUI 后端不可用或未配置"
             logger.info("[PrivateCompanion] 生图后端跳过: trace=%s backend=comfyui note=%s", trace_id, comfyui_note)
-        if reference_image_path:
+        if reference_image_path and structured_reference_plan is None:
             sdgen_note = "本次需要参考图，已跳过不支持参考图输入的 SDGen 纯文生图"
             logger.info("[PrivateCompanion] 生图后端跳过: trace=%s backend=sdgen note=%s", trace_id, sdgen_note)
         elif self._sdgen_photo_available():
@@ -10569,6 +10644,80 @@ Output:
                 return "其他", custom
             return "其他", "保持统一审美风格,自然生活感,避免默认写实照片风格"
         return "真实", "真实摄影风格,像手机随手拍到的生活照片,光线自然,细节可信"
+
+    def _q5_structured_reference_assets_enabled(self) -> bool:
+        return bool(getattr(self, "enable_p5_structured_reference_assets", False))
+
+    def _q5_structured_reference_generation_mode(
+        self,
+        workflow_kind: str,
+        prompt_text: str,
+        reference_candidate: dict[str, Any],
+    ) -> str:
+        kind = _single_line(workflow_kind, 40).lower()
+        if kind in {"edit", "改图", "修图", "重绘"}:
+            return "edit"
+        if reference_candidate.get("kind") == "recent_sent_photo" or re.search(
+            r"续拍|继续拍|接着拍|再来一张|换个姿势|换个表情|same scene|continue the photo",
+            str(prompt_text or ""),
+            flags=re.I,
+        ):
+            return "continuation"
+        return "new_topic"
+
+    def _q5_prepare_structured_reference_plan(
+        self,
+        *,
+        generation_id: str,
+        workflow_kind: str,
+        prompt_text: str,
+        reference_candidate: dict[str, Any],
+    ) -> tuple[ReferenceAssetGate | None, ReferenceAssetPlan | None, str]:
+        if not self._q5_structured_reference_assets_enabled():
+            return None, None, "disabled"
+        # A user-provided or quoted edit image remains a legacy single-image flow.
+        # It is never promoted into this managed multi-image sink.
+        if _single_line(reference_candidate.get("kind"), 40).lower() in {"source", "explicit"}:
+            return None, None, "legacy_explicit_reference"
+        gate = ReferenceAssetGate(self.data_dir)
+        mode = self._q5_structured_reference_generation_mode(
+            workflow_kind,
+            prompt_text,
+            reference_candidate,
+        )
+        plan, status = gate.plan(
+            getattr(self, "photo_structured_reference_assets", []),
+            generation_id=generation_id,
+            mode=mode,
+        )
+        if not plan:
+            logger.info(
+                "[PrivateCompanion] Q5 受管参考素材未进入图片输入汇: trace=%s status=%s",
+                _single_line(generation_id, 80),
+                status,
+            )
+            return gate, None, status
+        return gate, plan, "ok"
+
+    @staticmethod
+    def _q5_single_image_ticket_paths(
+        gate: ReferenceAssetGate | None,
+        plan: ReferenceAssetPlan | None,
+        *,
+        generation_id: str,
+        backend: str,
+    ) -> tuple[list[str], str]:
+        if gate is None or plan is None:
+            return [], "not_structured"
+        ticket = gate.issue(plan, backend=backend)
+        if ticket is None:
+            return [], "ticket_issue_failed"
+        return gate.consume(
+            ticket,
+            generation_id=generation_id,
+            backend=backend,
+            capacity=1,
+        )
 
     def _photo_persona_reference_image_path(self) -> str:
         raw = _path_text(getattr(self, "photo_persona_reference_image_path", ""), 1000)
@@ -11323,6 +11472,10 @@ Output:
         session_key: str,
         reference_image_path: str = "",
         image_size: str = "",
+        reference_asset_gate: ReferenceAssetGate | None = None,
+        reference_asset_ticket: ReferenceAssetTicket | None = None,
+        generation_id: str = "",
+        structured_reference_count: int = 0,
     ) -> tuple[str, str]:
         module = self._get_comfyui_module()
         if module is None:
@@ -11335,12 +11488,42 @@ Output:
             workflow_dir = module._get_workflow_dir()
             reference_image_path = _path_text(reference_image_path, 1000)
             use_reference_image = bool(reference_image_path and os.path.isfile(reference_image_path))
+            use_structured_assets = bool(
+                reference_asset_gate is not None
+                and reference_asset_ticket is not None
+                and generation_id
+                and structured_reference_count > 0
+            )
             if reference_image_path and not use_reference_image:
                 return "", "ComfyUI 提交前参考图已不可用，已停止纯文工作流回退"
             workflow_file = ""
             text_count = 1
             image_count = 0
-            if use_reference_image:
+            if use_structured_assets:
+                for requested_count in range(min(MAX_INPUT_ASSETS, structured_reference_count), 0, -1):
+                    workflow_file = module.find_workflow_file(
+                        workflow_name,
+                        1,
+                        requested_count,
+                        0,
+                        workflow_dir,
+                    )
+                    image_count = requested_count if workflow_file else 0
+                    if not workflow_file:
+                        workflow_file, text_count, image_count = self._find_photo_workflow_with_text_count(
+                            module,
+                            workflow_dir,
+                            workflow_name,
+                            image_count=requested_count,
+                        )
+                    if workflow_file:
+                        break
+                if not workflow_file:
+                    return "", (
+                        f"Q5 受管参考素材已就绪，但 ComfyUI 工作流 {workflow_name} 不接收图片输入；"
+                        "请配置 images=N（N>=1）的工作流，避免降级为未使用受管素材的纯文生图"
+                    )
+            elif use_reference_image:
                 workflow_file = module.find_workflow_file(
                     workflow_name,
                     1,
@@ -11397,9 +11580,20 @@ Output:
             )
             workflow = module.ComfyUIWorkflow(server_ip, client_id)
             workflow.load_workflow_api(workflow_file)
-            input_images = [reference_image_path] if image_count > 0 and use_reference_image else []
+            input_images: list[str] = []
             reference_note = ""
-            if input_images:
+            if use_structured_assets:
+                input_images, ticket_status = reference_asset_gate.consume(
+                    reference_asset_ticket,
+                    generation_id=generation_id,
+                    backend="comfyui",
+                    capacity=image_count,
+                )
+                if ticket_status != "ok" or not input_images:
+                    return "", f"Q5 受管参考素材票据无效：{ticket_status}"
+                reference_note = f"；已使用 {len(input_images)} 张受管参考素材"
+            elif image_count > 0 and use_reference_image:
+                input_images = [reference_image_path]
                 reference_note = "；已使用本地人设参考图"
             elif use_reference_image:
                 return "", (

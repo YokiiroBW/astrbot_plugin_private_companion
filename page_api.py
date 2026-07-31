@@ -29,6 +29,7 @@ from .constants import DEFAULT_DAILY_PLAN_ITEMS, PAGE_FONT_NAMES, PAGE_THEME_NAM
 from .config_migration import _ensure_config_parent_dir
 from .diagnostic_envelope import DIAGNOSTIC_ENVELOPE_VERSION, diagnostic_test_id, normalize_diagnostic_result
 from .helpers import _flat_get, _normalize_timezone_name, _path_text, _redact_outbound_secrets, _safe_int, _set_into_config, _set_today_key_timezone, _strip_internal_message_blocks, _text_looks_garbled, _text_similarity, _today_key
+from .reference_asset_gate import ReferenceAssetGate
 from .page_api_qzone import PrivateCompanionPageApiQzoneMixin
 from .page_api_users_groups import PrivateCompanionPageApiUsersGroupsMixin
 from .planning import evaluate_daily_plan_quality, generate_daily_plan, generate_detail_enhancement
@@ -1179,6 +1180,19 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         payload = f"{kind}\0{source}".encode("utf-8", errors="ignore")
         return hashlib.sha256(payload).hexdigest()[:24]
 
+    def _q5_structured_reference_asset_projection(self) -> dict[str, Any]:
+        enabled = bool(getattr(self.plugin, "enable_p5_structured_reference_assets", False))
+        backend = self._single_line(getattr(self.plugin, "photo_generation_backend", "auto"), 30).lower()
+        capacity = 4 if backend == "comfyui" else (1 if backend == "external" else 0)
+        gate = ReferenceAssetGate(getattr(self.plugin, "data_dir", ""))
+        projection = gate.public_projection(
+            getattr(self.plugin, "photo_structured_reference_assets", []),
+            backend_capacity=capacity,
+        )
+        projection["enabled"] = enabled
+        projection["backend"] = backend or "auto"
+        return projection
+
     def _photo_reference_page_items(self) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
         persona_source = _path_text(
@@ -1296,6 +1310,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
                 "items": library,
                 "total": len(library),
                 "available": sum(1 for item in library if item.get("available")),
+                "structured_assets": self._q5_structured_reference_asset_projection(),
             })
         except Exception as exc:
             logger.error(f"[PrivateCompanionPage] 获取参考图库失败: {exc}", exc_info=True)
@@ -11644,6 +11659,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "enable_poke_action",
             "enable_voice_action",
             "enable_photo_reference_image",
+            "enable_p5_structured_reference_assets",
             "inject_passive_states",
             "enable_passive_state_delta_injection",
             "enable_cycle_state",
@@ -13046,6 +13062,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "quote_target_strategy",
             "enable_photo_text_action",
             "enable_photo_reference_image",
+            "enable_p5_structured_reference_assets",
             "photo_action_max_daily",
             "photo_generation_backend",
             "custom_photo_tool_name",
@@ -15014,6 +15031,9 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         reference_enabled = self._config_get("enable_photo_reference_image")
         if reference_enabled not in ("", None):
             self.plugin.enable_photo_reference_image = self._normalize_bool_value(reference_enabled)
+        structured_enabled = self._config_get("enable_p5_structured_reference_assets")
+        if structured_enabled not in ("", None):
+            self.plugin.enable_p5_structured_reference_assets = self._normalize_bool_value(structured_enabled)
         enabled_backup = self._config_get("enable_backup_external_image_api")
         if enabled_backup not in ("", None):
             self.plugin.enable_backup_external_image_api = self._normalize_bool_value(enabled_backup)
@@ -15606,6 +15626,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "COMFYUI_TEXT2IMG_WORKFLOW_NAME",
             "COMFYUI_SELFIE_WORKFLOW_NAME",
             "enable_photo_reference_image",
+            "enable_p5_structured_reference_assets",
             "photo_persona_reference_image_path",
             "photo_reference_library",
             "enable_daily_outfit_photo",
