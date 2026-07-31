@@ -31,6 +31,7 @@ from .helpers import (
     _strip_internal_message_blocks,
 )
 from .memo_notes import apply_memo_note_action, memo_note_sort_key, normalize_memo_note
+from .owned_reaction_asset_catalog import OwnedReactionAssetCatalog
 from .qzone_selection import parse_qzone_post_selection
 
 
@@ -157,6 +158,40 @@ class LlmToolActionsMixin:
             return api_getter() if callable(api_getter) else None
         except Exception:
             return None
+
+    def _find_owned_reaction_asset(
+        self,
+        query: str,
+        *,
+        search_context: str = "",
+        meme_only: bool = True,
+    ) -> dict[str, Any] | None:
+        if not bool(getattr(self, "enable_owned_reaction_asset_workbench", False)):
+            return None
+        catalog = OwnedReactionAssetCatalog(getattr(self, "data_dir", ""))
+        asset, status, confidence = catalog.find(
+            getattr(self, "owned_reaction_assets", []),
+            query=query,
+            search_context=search_context,
+            meme_only=bool(meme_only),
+        )
+        if asset is None:
+            logger.debug(
+                "[PrivateCompanion] Q6 自有反应图未命中: status=%s",
+                status,
+            )
+            return None
+        return {
+            "success": True,
+            "status": "success",
+            "source": "owned_reaction_assets",
+            "path": str(asset.path),
+            "image_id": asset.asset_id,
+            "tags": list(asset.tags),
+            "need": _single_line(query, 220),
+            "reason": "管理员登记的受管自有反应图标签命中",
+            "confidence": confidence,
+        }
 
     def _photo_tool_call_timeout_seconds(self) -> float:
         context = getattr(self, "context", None)
@@ -2185,8 +2220,23 @@ class LlmToolActionsMixin:
                     _single_line(exc, 160),
                 )
 
-        api = self._smart_imagechat_api()
-        if api is None or not callable(getattr(api, "find_image", None)):
+        # Q6 is an optional, hash-locked local source. It only selects
+        # administrator-declared files and keeps the existing delivery checks.
+        owned_lookup = getattr(self, "_find_owned_reaction_asset", None)
+        lookup = (
+            owned_lookup(
+                query_text,
+                search_context=lookup_context,
+                meme_only=meme_filter,
+            )
+            if callable(owned_lookup)
+            else None
+        )
+        if not isinstance(lookup, dict) or not lookup.get("success"):
+            lookup = None
+
+        api = self._smart_imagechat_api() if lookup is None else None
+        if lookup is None and (api is None or not callable(getattr(api, "find_image", None))):
             return json.dumps(
                 {
                     "status": "unavailable",
@@ -2200,7 +2250,7 @@ class LlmToolActionsMixin:
             )
 
         try:
-            lookup = await api.find_image(
+            lookup = lookup or await api.find_image(
                 event,
                 query_text,
                 context=lookup_context,
@@ -2340,8 +2390,8 @@ class LlmToolActionsMixin:
                     self._save_data_sync()
 
         success = bool(image_path and (not send_image or sent))
-        return json.dumps(
-            {
+        source = _single_line(lookup.get("source"), 60) or "smart_imagechat"
+        result_payload = {
                 "status": "success" if success else "delivery_failed",
                 "success": success,
                 "found": True,
@@ -2352,8 +2402,9 @@ class LlmToolActionsMixin:
                     if send_image
                     else "已找到图库图片，但按请求未发送"
                 ),
-                "path": image_path,
+                "source": source,
                 "image_id": _single_line(lookup.get("image_id"), 120),
+                "asset_id": _single_line(lookup.get("image_id"), 120) if source == "owned_reaction_assets" else "",
                 "tags": tags,
                 "need": need,
                 "reason": match_reason,
@@ -2365,9 +2416,12 @@ class LlmToolActionsMixin:
                     if sent
                     else ""
                 ),
-            },
-            ensure_ascii=False,
-        )
+            }
+        # Keep the legacy Smart ImageChat result compatible, but never expose
+        # an owned asset's absolute host path to the language model.
+        if source != "owned_reaction_assets":
+            result_payload["path"] = image_path
+        return json.dumps(result_payload, ensure_ascii=False)
 
     async def _pc_qzone_view_feed_impl(
         self,

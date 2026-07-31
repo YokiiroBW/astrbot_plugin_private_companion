@@ -39,6 +39,7 @@ from .memo_notes import (
     memo_note_sort_key,
     normalize_memo_note,
 )
+from .owned_reaction_asset_catalog import MAX_ASSET_BYTES, OwnedReactionAssetCatalog
 
 PLUGIN_NAME = "astrbot_plugin_private_companion"
 PAGE_API_PREFIX = f"/{PLUGIN_NAME}/page"
@@ -322,6 +323,8 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             ("/image_cache/bulk_delete", self.bulk_delete_image_cache_items, ["POST"], "Private Companion Page bulk delete image cache items"),
             ("/photo_reference/list", self.list_photo_references, ["GET"], "Private Companion Page photo reference list"),
             ("/photo_reference/image_data", self.get_photo_reference_image_data, ["GET"], "Private Companion Page photo reference image data"),
+            ("/reaction_assets/list", self.list_owned_reaction_assets, ["GET"], "Private Companion Page owned reaction assets"),
+            ("/reaction_assets/image_data", self.get_owned_reaction_asset_image_data, ["GET"], "Private Companion Page owned reaction asset image data"),
             ("/daily_outfit/image", self.get_daily_outfit_image, ["GET"], "Private Companion Page daily outfit image"),
             ("/daily_outfit/image_data", self.get_daily_outfit_image_data, ["GET"], "Private Companion Page daily outfit image data"),
             ("/bookshelf/unlock", self.unlock_bookshelf, ["POST"], "Private Companion Page unlock bookshelf"),
@@ -1356,6 +1359,52 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         except Exception as exc:
             logger.error(f"[PrivateCompanionPage] 获取参考图预览失败: {exc}", exc_info=True)
             return self._exception_error(str(exc))
+
+    def _owned_reaction_asset_catalog(self) -> OwnedReactionAssetCatalog:
+        return OwnedReactionAssetCatalog(getattr(self.plugin, "data_dir", ""))
+
+    def _owned_reaction_asset_entries(self) -> list[dict[str, Any]]:
+        entries = getattr(self.plugin, "owned_reaction_assets", [])
+        if not isinstance(entries, list):
+            return []
+        return [dict(entry) for entry in entries if isinstance(entry, dict)][:96]
+
+    async def list_owned_reaction_assets(self) -> dict[str, Any]:
+        try:
+            catalog = self._owned_reaction_asset_catalog()
+            projection = catalog.public_projection(self._owned_reaction_asset_entries())
+            return self._ok({
+                "enabled": bool(getattr(self.plugin, "enable_owned_reaction_asset_workbench", False)),
+                **projection,
+            })
+        except Exception:
+            logger.error("[PrivateCompanionPage] owned reaction asset status failed")
+            return self._exception_error("无法读取自有反应图素材状态")
+
+    async def get_owned_reaction_asset_image_data(self) -> dict[str, Any]:
+        asset_id = self._single_line(request.args.get("id"), 80)
+        if not asset_id:
+            return self._error("缺少素材 id")
+        try:
+            asset = self._owned_reaction_asset_catalog().resolve(
+                self._owned_reaction_asset_entries(),
+                asset_id,
+            )
+            if asset is None:
+                return self._error("素材不存在、未登记或校验失败")
+            mime = mimetypes.guess_type(str(asset.path))[0] or ""
+            if not mime.startswith("image/"):
+                return self._error("素材文件类型不受支持")
+            return self._ok(
+                await self._encode_image_cache_file_data_url(
+                    asset.path,
+                    mime,
+                    max_bytes=MAX_ASSET_BYTES,
+                )
+            )
+        except Exception:
+            logger.error("[PrivateCompanionPage] owned reaction asset preview failed")
+            return self._exception_error("无法读取自有反应图预览")
 
     async def get_image_cache_preview(self) -> Any:
         try:
