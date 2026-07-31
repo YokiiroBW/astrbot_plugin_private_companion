@@ -27,6 +27,7 @@ from quart import request, send_file
 
 from .constants import DEFAULT_DAILY_PLAN_ITEMS, PAGE_FONT_NAMES, PAGE_THEME_NAMES, _REASON_TEXT
 from .config_migration import _ensure_config_parent_dir
+from .diagnostic_envelope import DIAGNOSTIC_ENVELOPE_VERSION, diagnostic_test_id, normalize_diagnostic_result
 from .helpers import _flat_get, _normalize_timezone_name, _path_text, _redact_outbound_secrets, _safe_int, _set_into_config, _set_today_key_timezone, _strip_internal_message_blocks, _text_looks_garbled, _text_similarity, _today_key
 from .page_api_qzone import PrivateCompanionPageApiQzoneMixin
 from .page_api_users_groups import PrivateCompanionPageApiUsersGroupsMixin
@@ -2368,10 +2369,17 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
                 "title": self._troubleshooting_test_title(test_type),
                 "error": str(exc),
             }
+        elapsed_ms = self._int(result.get("elapsed_ms")) or int((time.time() - start) * 1000)
         result["type"] = test_type
-        result["elapsed_ms"] = self._int(result.get("elapsed_ms")) or int((time.time() - start) * 1000)
+        result["elapsed_ms"] = elapsed_ms
         result["ran_at"] = time.time()
         result["ran_at_text"] = self.plugin._format_timestamp_elapsed(result["ran_at"])
+        result = self._diagnostic_envelope(
+            result,
+            test_type=test_type,
+            duration_ms=elapsed_ms,
+            test_id=diagnostic_test_id(test_type),
+        )
         await self._remember_troubleshooting_test_result(result_key, result)
         return self._ok(result)
 
@@ -2570,10 +2578,17 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             safe_error = self._redact_image_api_test_text(exc, endpoint, 220)
             logger.warning("[PrivateCompanionPage] 生图 API 单独测试失败: %s", safe_error)
             result = {"ok": False, "title": "在线图片 API 单独测试", "error": safe_error}
+        elapsed_ms = self._int(result.get("elapsed_ms")) or int((time.time() - started) * 1000)
         result["type"] = "image_api_endpoint"
-        result["elapsed_ms"] = self._int(result.get("elapsed_ms")) or int((time.time() - started) * 1000)
+        result["elapsed_ms"] = elapsed_ms
         result["ran_at"] = time.time()
         result["ran_at_text"] = self.plugin._format_timestamp_elapsed(result["ran_at"])
+        result = self._diagnostic_envelope(
+            result,
+            test_type="image_api_endpoint",
+            duration_ms=elapsed_ms,
+            test_id=diagnostic_test_id("image_api_endpoint"),
+        )
         result_key = self._single_line(result.get("test_key"), 80) or "image_api_endpoint"
         await self._remember_troubleshooting_test_result(result_key, result)
         return self._ok(result)
@@ -4659,112 +4674,33 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         )
         return result
 
+    def _diagnostic_envelope(
+        self,
+        result: dict[str, Any] | None,
+        *,
+        test_type: str = "",
+        duration_ms: int = 0,
+        test_id: str = "",
+    ) -> dict[str, Any]:
+        contract_version = DIAGNOSTIC_ENVELOPE_VERSION
+        getter = getattr(self.plugin, "_diagnostic_operations_contract", None)
+        if callable(getter):
+            try:
+                contract = getter()
+                if isinstance(contract, dict):
+                    contract_version = self._single_line(contract.get("version"), 60) or contract_version
+            except Exception:
+                pass
+        return normalize_diagnostic_result(
+            result,
+            test_type=test_type,
+            duration_ms=duration_ms,
+            test_id=test_id,
+            contract_version=contract_version,
+        )
+
     def _sanitize_troubleshooting_test_result(self, result: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "type": self._single_line(result.get("type"), 40),
-            "test_key": self._single_line(result.get("test_key"), 80),
-            "ok": bool(result.get("ok")),
-            "pending": bool(result.get("pending")),
-            "outcome_type": self._single_line(result.get("outcome_type"), 40),
-            "title": self._single_line(result.get("title"), 60),
-            "backend": self._single_line(result.get("backend"), 80),
-            "image_model": self._single_line(result.get("image_model"), 80),
-            "image_size": self._single_line(result.get("image_size"), 40),
-            "endpoint_index": self._int(result.get("endpoint_index"), -1),
-            "endpoint_name": self._single_line(result.get("endpoint_name"), 80),
-            "endpoint_platform": self._single_line(result.get("endpoint_platform"), 60),
-            "endpoint_url": self._single_line(result.get("endpoint_url"), 180),
-            "endpoint_status": self._single_line(result.get("endpoint_status"), 20),
-            "endpoint_timeout_seconds": self._int(result.get("endpoint_timeout_seconds")),
-            "queue_wait_ms": self._int(result.get("queue_wait_ms")),
-            "workflow_kind": self._single_line(result.get("workflow_kind"), 20),
-            "reference_image": self._single_line(result.get("reference_image"), 1000),
-            "used_reference": bool(result.get("used_reference")),
-            "reference_id": self._single_line(result.get("reference_id"), 60),
-            "reference_kind": self._single_line(result.get("reference_kind"), 40),
-            "reference_roles": [
-                self._single_line(value, 40)
-                for value in (result.get("reference_roles") if isinstance(result.get("reference_roles"), list) else [])
-                if self._single_line(value, 40)
-            ][:8],
-            "wardrobe_mode": self._single_line(result.get("wardrobe_mode"), 40),
-            "wardrobe_category": self._single_line(result.get("wardrobe_category"), 40),
-            "outfit_locked": bool(result.get("outfit_locked")),
-            "daily_outfit_removed": bool(result.get("daily_outfit_removed")),
-            "final_presets": [
-                self._single_line(value, 60)
-                for value in (result.get("final_presets") if isinstance(result.get("final_presets"), list) else [])
-                if self._single_line(value, 60)
-            ][:6],
-            "prompt_hash": self._single_line(result.get("prompt_hash"), 80),
-            "prompt_path": self._single_line(result.get("prompt_path"), 1000),
-            "provider": self._single_line(result.get("provider"), 100),
-            "umo": self._single_line(result.get("umo"), 180),
-            "path": self._single_line(result.get("path"), 1000),
-            "file_size": self._int(result.get("file_size")),
-            "detail": self._single_line(result.get("detail"), 220),
-            "error": self._single_line(result.get("error"), 220),
-            "diagnostic_detail": self._single_line(result.get("diagnostic_detail"), 2400),
-            "prompt": self._single_line(result.get("prompt"), 500),
-            "timeout_seconds": self._int(result.get("timeout_seconds")),
-            "test_timeout_seconds": self._int(result.get("test_timeout_seconds")),
-            "estimated_timeout_seconds": self._int(result.get("estimated_timeout_seconds")),
-            "timeout_budget": self._single_line(result.get("timeout_budget"), 220),
-            "backend_preference": self._single_line(result.get("backend_preference"), 30),
-            "external_timeout_seconds": self._int(result.get("external_timeout_seconds")),
-            "backup_external_timeout_seconds": self._int(result.get("backup_external_timeout_seconds")),
-            "comfyui_wait_seconds": self._int(result.get("comfyui_wait_seconds")),
-            "backup_external": bool(result.get("backup_external")),
-            "external_queue_lock": bool(result.get("external_queue_lock")),
-            "tool_call_timeout_seconds": self._int(result.get("tool_call_timeout_seconds")),
-            "warnings": [
-                self._single_line(item, 220)
-                for item in (result.get("warnings") if isinstance(result.get("warnings"), list) else [])[:8]
-                if self._single_line(item, 220)
-            ],
-            "text_preview": self._single_line(result.get("text_preview"), 220),
-            "original_text_preview": self._single_line(result.get("original_text_preview"), 220),
-            "final_text_preview": self._single_line(result.get("final_text_preview"), 220),
-            "context_chars": self._int(result.get("context_chars")),
-            "action": self._single_line(result.get("action"), 60),
-            "reason": self._single_line(result.get("reason"), 40),
-            "extra_count": self._int(result.get("extra_count")),
-            "local_count": self._int(result.get("local_count")),
-            "model_count": self._int(result.get("model_count")),
-            "suggestion_count": self._int(result.get("suggestion_count")),
-            "suggestions": [
-                self._single_line(item, 220)
-                for item in (result.get("suggestions") if isinstance(result.get("suggestions"), list) else [])[:12]
-                if self._single_line(item, 220)
-            ],
-            "sections": [
-                {
-                    "key": self._single_line(section.get("key"), 40),
-                    "title": self._single_line(section.get("title"), 60),
-                    "local_count": self._int(section.get("local_count")),
-                    "model_count": self._int(section.get("model_count")),
-                    "suggestions": [
-                        self._single_line(item, 220)
-                        for item in (section.get("suggestions") if isinstance(section.get("suggestions"), list) else [])[:8]
-                        if self._single_line(item, 220)
-                    ],
-                }
-                for section in (result.get("sections") if isinstance(result.get("sections"), list) else [])[:6]
-                if isinstance(section, dict)
-            ],
-            "steps": [
-                {
-                    "name": self._single_line(step.get("name"), 40),
-                    "status": self._single_line(step.get("status"), 16),
-                    "detail": self._single_line(step.get("detail"), 180),
-                }
-                for step in (result.get("steps") if isinstance(result.get("steps"), list) else [])[:12]
-                if isinstance(step, dict)
-            ],
-            "elapsed_ms": self._int(result.get("elapsed_ms")),
-            "ran_at": self._float(result.get("ran_at")),
-            "ran_at_text": self._single_line(result.get("ran_at_text"), 40),
-        }
+        return self._diagnostic_envelope(result)
 
     @staticmethod
     def _troubleshooting_test_title(test_type: str) -> str:
@@ -9715,6 +9651,16 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         payload = await request.get_json(silent=True) or {}
         key = str(payload.get("key", "")).strip()
         provider_id = self._single_line(payload.get("provider_id"), 160)
+        started = time.time()
+        if key and key not in self._allowed_provider_keys():
+            return self._ok(
+                self._diagnostic_envelope(
+                    {"ok": False, "key": key, "title": "Provider diagnostic", "error": "invalid provider test target"},
+                    test_type="provider",
+                    duration_ms=int((time.time() - started) * 1000),
+                    test_id=diagnostic_test_id("provider"),
+                )
+            )
         if key and key not in self._allowed_provider_keys():
             return self._error("不允许测试该 Provider 配置项")
         timeout_raw = payload.get("timeout_seconds")
@@ -9734,23 +9680,33 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             elapsed_ms = int((time.time() - start) * 1000)
             ok = bool(text)
             return self._ok(
-                {
-                    "ok": ok,
-                    "key": key,
-                    "provider_id": provider_id,
-                    "elapsed_ms": elapsed_ms,
-                    "sample": self._single_line(text, 80),
-                }
+                self._diagnostic_envelope(
+                    {
+                        "ok": ok,
+                        "key": key,
+                        "provider_id": provider_id,
+                        "elapsed_ms": elapsed_ms,
+                        "sample": self._single_line(text, 80),
+                    },
+                    test_type="provider",
+                    duration_ms=elapsed_ms,
+                    test_id=diagnostic_test_id("provider"),
+                )
             )
         except Exception as exc:
             return self._ok(
-                {
-                    "ok": False,
-                    "key": key,
-                    "provider_id": provider_id,
-                    "elapsed_ms": int((time.time() - start) * 1000),
-                    "error": str(exc),
-                }
+                self._diagnostic_envelope(
+                    {
+                        "ok": False,
+                        "key": key,
+                        "provider_id": provider_id,
+                        "elapsed_ms": int((time.time() - start) * 1000),
+                        "error": str(exc),
+                    },
+                    test_type="provider",
+                    duration_ms=int((time.time() - start) * 1000),
+                    test_id=diagnostic_test_id("provider"),
+                )
             )
 
     def _user_summary(self, user_id: str, user: dict[str, Any]) -> dict[str, Any]:

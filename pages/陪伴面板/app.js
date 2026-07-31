@@ -7951,9 +7951,9 @@ async function testSetupGuideProvider(key, control = null) {
       [key]: {
         status: ok ? "ok" : "fail",
         provider_id: providerId,
-        elapsed_ms: result?.elapsed_ms || 0,
-        sample: result?.sample || "",
-        error: result?.error || (ok ? "" : "未返回有效结果"),
+        elapsed_ms: result?.duration_ms || result?.elapsed_ms || 0,
+        sample: "",
+        error: result?.error || result?.next_step || (ok ? "" : "未返回有效结果"),
       },
     };
     updateSetupGuideStatusViews();
@@ -9833,13 +9833,17 @@ function troubleshootingChainTestMarkup(results, recentPhotoGenerations = [], sc
       result.timeout_seconds ? `等待上限 ${result.timeout_seconds}s` : "",
       result.timeout_budget ? `预算 ${result.timeout_budget}` : "",
       result.context_chars ? `摘要 ${result.context_chars} 字` : "",
-      result.elapsed_ms ? `${result.elapsed_ms}ms` : "",
+      (result.duration_ms || result.elapsed_ms) ? `${result.duration_ms || result.elapsed_ms}ms` : "",
+      result.phase ? `阶段 ${result.phase}` : "",
+      result.error_category && result.error_category !== "none" ? `分类 ${result.error_category}` : "",
+      result.test_id ? `测试 ${result.test_id}` : "",
       result.file_size ? `${formatBytes(result.file_size)}` : "",
       result.ran_at_text || "",
     ].filter(Boolean).join(" · ");
     const stepsMarkup = troubleshootingChainStepsMarkup(result.steps);
     const previewMarkup = troubleshootingChainPreviewMarkup(test.type, result);
     const diagnosticMarkup = proactiveDiagnosticDetailsMarkup(result.diagnostic_detail);
+    const envelopeMarkup = troubleshootingDiagnosticEnvelopeMarkup(result);
     const detailText = troubleshootingChainDetailText(test, result, hasResult);
     return `
       <section class="troubleshooting-chain-test ${escapeHtml(status)}">
@@ -9847,10 +9851,9 @@ function troubleshootingChainTestMarkup(results, recentPhotoGenerations = [], sc
           <b>${escapeHtml(test.title)}</b>
           <p>${escapeHtml(detailText)}</p>
           ${meta ? `<small>${escapeHtml(meta)}</small>` : ""}
-          ${result.path ? `<small class="path">${escapeHtml(result.path)}</small>` : ""}
-          ${result.prompt_path ? `<small class="path">完整调试文件：${escapeHtml(result.prompt_path)}</small>` : ""}
           ${previewMarkup}
           ${diagnosticMarkup}
+          ${envelopeMarkup}
           ${stepsMarkup}
         </div>
         <button type="button" data-troubleshooting-test="${escapeHtml(test.type)}" ${test.workflowKind ? `data-troubleshooting-workflow-kind="${escapeHtml(test.workflowKind)}"` : ""}>${escapeHtml(test.button)}</button>
@@ -9885,6 +9888,9 @@ function troubleshootingTtsRuntimeMarkup(tts = {}) {
 
 function troubleshootingChainDetailText(test, result, hasResult) {
   if (!hasResult) return test.text;
+  if (result.error_category && result.error_category !== "none") {
+    return `${troubleshootingDiagnosticCategoryLabel(result.error_category)}${result.next_step ? `：${result.next_step}` : ""}`;
+  }
   if (result.error) return result.error;
   if ((test.type === "skill_similarity" || test.type === "model_diagnostics") && result.ok) {
     const localCount = Number(result.local_count || 0);
@@ -9892,6 +9898,37 @@ function troubleshootingChainDetailText(test, result, hasResult) {
     return result.detail || `本地发现 ${localCount} 条候选，模型给出 ${modelCount} 条建议`;
   }
   return result.detail || test.text;
+}
+
+function troubleshootingDiagnosticCategoryLabel(category) {
+  return {
+    configuration: "配置需要调整",
+    authorization: "认证或权限未通过",
+    timeout: "诊断调用超时",
+    unavailable: "依赖服务当前不可用",
+    validation: "测试目标或参数无效",
+    provider: "Provider 未返回可用结果",
+    unknown: "诊断未完成",
+  }[category] || "诊断未完成";
+}
+
+function troubleshootingDiagnosticEnvelopeMarkup(result = {}) {
+  if (!result.test_id) return "";
+  const duration = Number(result.duration_ms || result.elapsed_ms || 0);
+  const retry = result.retryable ? "可重试" : "请先按建议处理";
+  const category = result.error_category && result.error_category !== "none"
+    ? troubleshootingDiagnosticCategoryLabel(result.error_category)
+    : "未发现诊断错误";
+  return `
+    <details class="chain-test-steps diagnostic-envelope">
+      <summary>查看安全诊断详情</summary>
+      <div class="chain-test-step info"><b>测试标识</b><span>${escapeHtml(result.test_id)}</span></div>
+      <div class="chain-test-step info"><b>执行阶段</b><span>${escapeHtml(result.phase || "unknown")}</span></div>
+      <div class="chain-test-step info"><b>错误分类</b><span>${escapeHtml(category)}</span></div>
+      <div class="chain-test-step info"><b>耗时 / 重试</b><span>${escapeHtml(`${duration}ms · ${retry}`)}</span></div>
+      ${result.next_step ? `<div class="chain-test-step info"><b>下一步</b><span>${escapeHtml(result.next_step)}</span></div>` : ""}
+    </details>
+  `;
 }
 
 function troubleshootingChainStepsMarkup(stepsRaw) {

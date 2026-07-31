@@ -250,10 +250,9 @@ window.PrivateCompanionProviderTree = (() => {
       const timeoutSeconds = currentProviderTimeoutValues(context)[key] || null;
       const result = await postJson("/provider/test", { key, provider_id: providerId, timeout_seconds: timeoutSeconds });
       if (result.ok) {
-        const suffix = result.sample ? ` · ${result.sample}` : "";
-        setProviderStatus(context, key, `正常 ${result.elapsed_ms}ms${suffix}`, "ok");
+        setProviderStatus(context, key, `正常 ${result.duration_ms || result.elapsed_ms || 0}ms`, "ok");
       } else {
-        setProviderStatus(context, key, result.error || "未返回内容", "warn");
+        setProviderStatus(context, key, result.next_step || result.error || "未返回内容", "warn");
       }
     } catch (error) {
       setProviderStatus(context, key, error.message, "warn");
