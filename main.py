@@ -5339,16 +5339,17 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
         self,
         event: AstrMessageEvent,
         query: str = "",
-        context: str = "",
+        search_context: str = "",
         meme_only: bool = True,
         send: bool = True,
         caption: str = "",
+        **kwargs: Any,
     ) -> str:
         """从智能图片对话插件的本地图库检索并发送一张已有图片。
 
         Args:
             query(string): 表情或图片需求，例如“震惊又无语的反应图”。
-            context(string): 可选，当前对话语境或希望表达的情绪。
+            search_context(string): 可选，当前对话语境或希望表达的情绪。
             meme_only(boolean): 是否只检索标记为表情包的图片，默认 true。
             send(boolean): 是否直接发送到当前会话，默认 true。
             caption(string): 可选，随图片发送的短文字。
@@ -5364,10 +5365,19 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                 },
                 ensure_ascii=False,
             )
+        # AstrBot 4.26.x may inject a host-owned ``context`` keyword.  Keep
+        # the public tool schema on ``search_context`` so a model-supplied
+        # legacy ``context`` cannot collide with that injection.  A direct,
+        # string-valued legacy call remains a lowest-priority compatibility
+        # path only; host context objects are never used as search text.
+        legacy_context = kwargs.get("context")
+        if not search_context and isinstance(legacy_context, str):
+            search_context = legacy_context
+
         return await self._pc_find_reaction_image_impl(
             event,
             query=query,
-            context=context,
+            search_context=search_context,
             meme_only=meme_only,
             send=send,
             caption=caption,

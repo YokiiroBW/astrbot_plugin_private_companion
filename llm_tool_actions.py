@@ -228,7 +228,7 @@ class LlmToolActionsMixin:
         if reaction_enabled:
             lines.extend(
                 [
-                    "- 用户要“找/发/来一张已有表情包”、要用现成反应图回应当前语境时，优先使用 `pc_find_reaction_image`，把需求和当前语境写进 `query/context`。",
+                    "- 用户要“找/发/来一张已有表情包”、要用现成反应图回应当前语境时，优先使用 `pc_find_reaction_image`，把需求和当前语境写进 `query/search_context`。",
                     "- 图库未匹配时可以自然改用文字回应，不要擅自声称已发图。",
                 ]
             )
@@ -2112,7 +2112,7 @@ class LlmToolActionsMixin:
         self,
         event: AstrMessageEvent,
         query: str = "",
-        context: str = "",
+        search_context: str = "",
         meme_only: bool = True,
         send: bool = True,
         caption: str = "",
@@ -2154,7 +2154,7 @@ class LlmToolActionsMixin:
         if send_image:
             self._mark_smart_imagechat_skip_proactive_emoji(event)
 
-        lookup_context = _single_line(context, 1000)
+        lookup_context = _single_line(search_context, 1000)
         snapshot_builder = getattr(self, "_build_companion_scene_snapshot", None)
         snapshot_formatter = getattr(self, "_format_companion_scene_snapshot", None)
         if callable(snapshot_builder) and callable(snapshot_formatter):
@@ -2206,6 +2206,40 @@ class LlmToolActionsMixin:
                 context=lookup_context,
                 meme_only=meme_filter,
             )
+        except TypeError as exc:
+            # Older Smart ImageChat installations may not yet expose the
+            # optional context keyword.  Retry the same local lookup without
+            # it; this is an interoperability fallback, never a different
+            # source or a new authorization path.
+            if "context" not in str(exc).lower():
+                logger.warning(
+                    "[PrivateCompanion] 智能图片对话图库检索失败: %s",
+                    _single_line(exc, 180),
+                    exc_info=True,
+                )
+                lookup = {
+                    "success": False,
+                    "status": "error",
+                    "message": f"图库检索失败：{_single_line(exc, 160)}",
+                }
+            else:
+                try:
+                    lookup = await api.find_image(
+                        event,
+                        query_text,
+                        meme_only=meme_filter,
+                    )
+                except Exception as fallback_exc:
+                    logger.warning(
+                        "[PrivateCompanion] 智能图片对话图库兼容检索失败: %s",
+                        _single_line(fallback_exc, 180),
+                        exc_info=True,
+                    )
+                    lookup = {
+                        "success": False,
+                        "status": "error",
+                        "message": f"图库检索失败：{_single_line(fallback_exc, 160)}",
+                    }
         except Exception as exc:
             logger.warning(
                 "[PrivateCompanion] 智能图片对话图库检索失败: %s",
