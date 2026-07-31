@@ -1,7 +1,7 @@
-# 我会永远陪着你
+# 雪色的陪伴插件-聊天侧
 
 <div align="center">
-  <img src="./logo.png" alt="我会永远陪着你" width="180">
+  <img src="./logo.png" alt="雪色的陪伴插件-聊天侧" width="180">
 </div>
 
 面向 AstrBot 的持续陪伴编排插件。它把人格、生活状态、日程、私聊关系、群聊观察、主动消息、图片与语音、长期创作、外部能力和运行诊断组织到同一条长期体验中。
@@ -9,7 +9,7 @@
 | 项目 | 当前信息 |
 | --- | --- |
 | 插件名 | <code>astrbot_plugin_private_companion</code> |
-| 显示名 | 我会永远陪着你 |
+| 显示名 | 雪色的陪伴插件-聊天侧 |
 | 版本 | <code>5.10.6</code> |
 | AstrBot | <code>>= 4.22.0</code> |
 | 官方声明平台 | <code>aiocqhttp</code>、<code>qq_official</code> |

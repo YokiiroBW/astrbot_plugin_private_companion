@@ -65,7 +65,7 @@ class InteractionUtilsMixin:
 
     def _help_text(self) -> str:
         return (
-            "我会永远陪着你 命令：\n"
+            "雪色的陪伴插件-聊天侧 命令：\n"
             "陪伴 状态\n"
             "陪伴 查看主动判定\n"
             "陪伴 撤回消息\n"
