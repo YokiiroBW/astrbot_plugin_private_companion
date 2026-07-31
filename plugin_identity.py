@@ -5,8 +5,8 @@ from typing import Any
 
 
 PLUGIN_ID = "astrbot_plugin_private_companion"
-PLUGIN_DISPLAY_NAME = "我会永远陪着你"
-PLUGIN_VERSION = "5.10.6"
+PLUGIN_DISPLAY_NAME = "雪色的陪伴插件-聊天侧"
+PLUGIN_VERSION = "5.10.7"
 PLUGIN_DATA_DIRECTORY_KEY = PLUGIN_ID
 
 _IDENTITY_SEPARATORS = re.compile(r"[.:/\\]+")
