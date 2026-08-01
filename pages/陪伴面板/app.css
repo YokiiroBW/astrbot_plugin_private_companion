@@ -2142,6 +2142,22 @@ input[type="search"] {
   font-size: 12px;
 }
 
+.companion-intimacy-advanced {
+  border-top: 1px dashed color-mix(in srgb, var(--line) 82%, transparent);
+  padding-top: 9px;
+}
+
+.companion-intimacy-advanced summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.companion-intimacy-advanced .companion-intimacy-form {
+  margin-top: 10px;
+}
+
 .companion-intimacy-head p {
   margin: 5px 0 0;
   color: var(--muted);
@@ -2166,7 +2182,7 @@ input[type="search"] {
 
 .relationship-stage-bar {
   display: grid;
-  grid-template-columns: repeat(8, minmax(72px, 1fr));
+  grid-template-columns: repeat(9, minmax(72px, 1fr));
   gap: 5px;
   overflow-x: auto;
   padding: 18px 1px 7px;
@@ -2199,6 +2215,10 @@ input[type="search"] {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
+.relationship-stage-segment.is-disabled {
+  opacity: 0.42;
+}
+
 .relationship-stage-segment b {
   position: absolute;
   top: -17px;
@@ -2209,6 +2229,90 @@ input[type="search"] {
   background: var(--accent-strong);
   color: #fff;
   font-size: 10px;
+}
+
+.current-interaction-card {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
+  padding-top: 13px;
+}
+
+.current-interaction-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.current-interaction-head h3 {
+  margin: 2px 0 0;
+}
+
+.current-interaction-head p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.current-interaction-head > strong {
+  color: var(--accent-strong);
+  font-size: 18px;
+  white-space: nowrap;
+}
+
+.interaction-stage-bar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  padding: 6px 1px;
+}
+
+.interaction-stage-segment {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.interaction-stage-segment i {
+  display: block;
+  height: 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 84%, white 16%);
+}
+
+.interaction-stage-segment.is-current {
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+
+.interaction-stage-segment.is-current i {
+  background: linear-gradient(90deg, var(--accent), var(--accent-strong));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.interaction-stage-segment.is-disabled {
+  color: color-mix(in srgb, var(--muted) 56%, transparent);
+}
+
+.interaction-stage-segment.is-disabled i {
+  background: color-mix(in srgb, var(--line) 55%, transparent);
+}
+
+.current-interaction-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.current-interaction-meta span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .companion-intimacy-meta {
@@ -26938,5 +27042,62 @@ pre {
   ::view-transition-old(bookshelf-view),
   ::view-transition-new(bookshelf-view) {
     animation: none !important;
+  }
+}
+.observation-profile-card {
+  display: grid;
+  gap: 18px;
+}
+
+.observation-profile-card > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--panel) 92%, var(--accent) 8%), var(--panel));
+}
+
+.observation-profile-card > header h2,
+.observation-profile-card > header p {
+  margin: 4px 0 0;
+}
+
+.observation-boundary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.observation-boundary-grid section {
+  display: grid;
+  gap: 6px;
+  min-height: 112px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+}
+
+.observation-boundary-grid span,
+.observation-boundary-grid small {
+  color: var(--muted);
+}
+
+@media (max-width: 980px) {
+  .observation-boundary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 620px) {
+  .observation-profile-card > header {
+    flex-direction: column;
+  }
+
+  .observation-boundary-grid {
+    grid-template-columns: 1fr;
   }
 }

@@ -316,6 +316,29 @@ _GROUP_INJECTION_QUOTE_DAMPENERS = (
 class GroupObservationMixin:
     """群聊观察"""
 
+    def _record_group_observation_profile_projection_result(self, code: str) -> None:
+        """Keep aggregate-only E2A observability without retaining message data.
+
+        The counters are intentionally not keyed by group, sender, message id,
+        or text.  They help distinguish a disabled route from an unexpected
+        projection failure while preserving the observation-only boundary.
+        """
+        result_code = _single_line(code, 48) or "unknown"
+        data = getattr(self, "data", None)
+        if not isinstance(data, dict):
+            return
+        stats = data.setdefault("group_observation_profile_projection_stats", {})
+        if not isinstance(stats, dict):
+            stats = {}
+            data["group_observation_profile_projection_stats"] = stats
+        counts = stats.setdefault("counts", {})
+        if not isinstance(counts, dict):
+            counts = {}
+            stats["counts"] = counts
+        counts[result_code] = _safe_int(counts.get(result_code), 0, 0) + 1
+        stats["last_result_code"] = result_code
+        stats["last_result_at"] = _now_ts()
+
     def _group_injection_guard_threshold(self) -> int:
         return _GROUP_INJECTION_GUARD_THRESHOLD
 
@@ -669,16 +692,46 @@ class GroupObservationMixin:
                 qq_nickname = _single_line(nickname_getter(event), 40)
             except Exception:
                 qq_nickname = ""
-        if self.enable_group_member_profiles:
+        projection_result = "skipped_member_profiles_disabled"
+        effective_group_id = str(group_id or group.get("group_id") or "")
+        group_enabled_getter = getattr(self, "_group_enabled_for_event", None)
+        group_allowed = True
+        if callable(group_enabled_getter):
+            try:
+                group_allowed = bool(group_enabled_getter(effective_group_id))
+            except Exception:
+                group_allowed = False
+        if not group_allowed:
+            projection_result = "skipped_group_not_allowed"
+        elif not _single_line(sender_id, 40):
+            projection_result = "skipped_missing_sender"
+        elif bool(getattr(self, "enable_group_member_profiles", False)):
             profile_ensurer = getattr(self, "_ensure_worldbook_group_observation_profile", None)
-            if callable(profile_ensurer):
-                profile_ensurer(
-                    group_id=str(group_id or group.get("group_id") or ""),
-                    sender_id=sender_id,
-                    qq_nickname=qq_nickname,
-                    group_card=sender_name,
-                    now=now,
-                )
+            if not callable(profile_ensurer):
+                projection_result = "skipped_profile_handler_unavailable"
+            else:
+                profiles = self.data.get("worldbook_member_profiles") if isinstance(getattr(self, "data", None), dict) else {}
+                existed = isinstance(profiles, dict) and isinstance(profiles.get(str(sender_id)), dict)
+                try:
+                    profile = profile_ensurer(
+                        group_id=effective_group_id,
+                        sender_id=sender_id,
+                        qq_nickname=qq_nickname,
+                        group_card=sender_name,
+                        now=now,
+                    )
+                    if not isinstance(profile, dict):
+                        projection_result = "skipped_invalid_identity"
+                    elif bool(profile.get("observation_only")):
+                        projection_result = "updated" if existed else "created"
+                    else:
+                        projection_result = "skipped_existing_authoritative_profile"
+                except Exception:
+                    # Profile projection must never block an otherwise valid
+                    # whitelisted-group observation or its reply path.
+                    projection_result = "failed"
+                    logger.warning("[PrivateCompanion] 群观察档案投影失败: code=failed")
+        self._record_group_observation_profile_projection_result(projection_result)
 
         recent = group.setdefault("recent_messages", [])
         if not isinstance(recent, list):
@@ -904,6 +957,7 @@ class GroupObservationMixin:
         cleaned = _single_line(text, 260)
         clean_message_id = _single_line(message_id, 120)
         if not cleaned:
+            self._record_group_observation_profile_projection_result("skipped_empty_message")
             return False
         marker = getattr(event, "private_companion_group_observation_capture", None) if event is not None else None
         already_captured = self._group_observation_marker_matches(

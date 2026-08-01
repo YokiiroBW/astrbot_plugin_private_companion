@@ -136,11 +136,9 @@ from .person_context_contract import (
 from .unified_person_registry import UnifiedPersonRegistry
 from .context_orchestration import build_context, project_context
 from .p4_shadow import build_p4_shadow
-from .p4_affinity_confinement import apply_legacy_relationship_delta
 from .p4_live_runtime import decide_live_request
 from .p4_runtime_gate import SAFE_CONFINEMENT_REPLY
 from .p6_readonly_projection import build_p6_readonly_status
-from .reply_temperature import compose_reply_temperature
 from .plugin_identity import (
     PLUGIN_ID,
     PLUGIN_VERSION,
@@ -149,6 +147,8 @@ from .plugin_identity import (
 )
 from .runtime_compat import probe_runtime_capabilities
 from .relationship_policy import normalize_relationship_stage_policy
+from .relationship_ledger import apply_relationship_event
+from .companion_interaction_expression import build_expression_decision, expression_decision_prompt
 from .user_rest_gate import UserRestGateMixin
 from .busy_reply_gate import BusyReplyGateMixin
 from .memory_companion_adapter import MemoryCompanionAdapterMixin
@@ -1439,6 +1439,9 @@ class PrivateCompanionPlugin(
             self.default_nickname_strategy = "platform_display_name"
         self.default_relationship_role = "friend"
         self.default_relationship_score = self._cfg_int(c, "default_relationship_score", 0, -1200, 1200)
+        self.default_interaction_band = self._cfg_str(c, "default_interaction_band", "relaxed")
+        if self.default_interaction_band not in {"avoidant", "hurt", "relaxed", "lively", "warm"}:
+            self.default_interaction_band = "relaxed"
         self.default_proactive_enabled = self._cfg_bool(c, "default_proactive_enabled", False)
         self.default_proactive_daily_limit = self._cfg_int(c, "default_proactive_daily_limit", 0, 0, 30)
         self.enable_custom_relationship_stage_policy = self._cfg_bool(
@@ -1449,6 +1452,18 @@ class PrivateCompanionPlugin(
         self.relationship_stage_policy = normalize_relationship_stage_policy(
             self._cfg_raw(c, "relationship_stage_policy", [])
         )
+        self.owner_exclusive_label = self._cfg_str(c, "owner_exclusive_label", "专属联结", "专属联结")
+        self.owner_exclusive_tone = self._cfg_str(c, "owner_exclusive_tone", "温暖、亲近、稳定", "温暖、亲近、稳定")
+        self.owner_exclusive_address_style = self._cfg_str(c, "owner_exclusive_address_style", "优先使用已确认的专属称呼", "优先使用已确认的专属称呼")
+        self.owner_exclusive_proactive_limit = self._cfg_int(c, "owner_exclusive_proactive_limit", 6, 0, 30)
+        self.relationship_event_window_minutes = self._cfg_int(c, "relationship_event_window_minutes", 30, 1, 1440)
+        self.relationship_positive_event_cap = self._cfg_int(c, "relationship_positive_event_cap", 4, 1, 30)
+        self.relationship_negative_event_cap = self._cfg_int(c, "relationship_negative_event_cap", 12, 1, 60)
+        self.relationship_positive_daily_cap = self._cfg_int(c, "relationship_positive_daily_cap", 12, 0, 120)
+        self.relationship_decay_grace_days = self._cfg_int(c, "relationship_decay_grace_days", 3, 0, 30)
+        self.relationship_decay_early_per_day = self._cfg_int(c, "relationship_decay_early_per_day", 2, 0, 30)
+        self.relationship_decay_middle_per_day = self._cfg_int(c, "relationship_decay_middle_per_day", 5, 0, 30)
+        self.relationship_decay_late_per_day = self._cfg_int(c, "relationship_decay_late_per_day", 8, 0, 30)
         self.require_private_opt_in = self._cfg_bool(c, "require_private_opt_in", True)
         self.target_user_ids = self._cfg_raw(c, "target_user_ids", [])
         self.private_user_aliases = self._parse_private_user_aliases(self._cfg_raw(c, "private_user_aliases", ""))
@@ -2014,7 +2029,9 @@ class PrivateCompanionPlugin(
         self.proactive_review_low_score_threshold = self._cfg_unit_interval(c, "proactive_review_low_score_threshold", 0.34, 0.0)
         self.proactive_review_pressure_threshold = self._cfg_unit_interval(c, "proactive_review_pressure_threshold", 0.55, 0.0)
         self.enable_passive_topic_suppression = self._cfg_bool(c, "enable_passive_topic_suppression", True)
-        self.enable_relationship_analysis = self._cfg_bool(c, "enable_relationship_analysis", True)
+        # Compatibility flag only: the old model-generated three-band
+        # relationship analysis is retired by the unified expression system.
+        self.enable_relationship_analysis = False
         self.enable_relationship_state_machine = self._cfg_bool(c, "enable_relationship_state_machine", True)
         self.enable_emotion_simulation = self._cfg_bool(c, "enable_emotion_simulation", True)
         self.enable_llm_emotion_judgement = self._cfg_bool(c, "enable_llm_emotion_judgement", False)
@@ -2562,12 +2579,18 @@ class PrivateCompanionPlugin(
         return self.unified_person_registry.read_p4_live_state(person_id)
 
     def _p4_b_apply_legacy_relationship_delta(self, user: dict[str, Any], delta: int, *, reason_code: str = "") -> bool:
-        del reason_code
-        return apply_legacy_relationship_delta(
+        if bool(getattr(self, "enable_p4_b_legacy_score_isolation", False)):
+            return False
+        result = apply_relationship_event(
             user,
             delta,
-            isolate=bool(getattr(self, "enable_p4_b_legacy_score_isolation", False)),
+            reason_code=reason_code or "legacy_relationship_event",
+            positive_daily_cap=int(getattr(self, "relationship_positive_daily_cap", 12)),
+            event_window_seconds=int(getattr(self, "relationship_event_window_minutes", 30)) * 60,
+            positive_event_cap=int(getattr(self, "relationship_positive_event_cap", 4)),
+            negative_event_cap=int(getattr(self, "relationship_negative_event_cap", 12)),
         )
+        return bool(result.get("changed"))
 
     def _p4_live_state_for_event(self, event: Any) -> dict[str, Any] | None:
         try:
@@ -2586,8 +2609,8 @@ class PrivateCompanionPlugin(
             return {"_p4_live_invalid": True}
         return result.get("state")
 
-    def _bounded_p4_reply_temperature_signals(self, event: Any) -> dict[str, Any]:
-        """Return transient, bounded advisory inputs for the P4 reply projection."""
+    def _bounded_expression_state_signals(self, event: Any) -> dict[str, Any]:
+        """Return transient, bounded Bot-state inputs for the unified expression decision."""
         data = getattr(self, "data", None)
         daily_state = data.get("daily_state") if isinstance(data, dict) else None
         energy = daily_state.get("energy") if isinstance(daily_state, dict) else None
@@ -9395,8 +9418,6 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             return
         state = self._p4_live_state_for_event(event)
         decision = decide_live_request(state)
-        if decision.get("decision") == "skip":
-            return
         if decision.get("decision") == "block":
             # This runs before P5/Memory and the enrichment collectors.  Leave
             # no request route to original prompt, tool, bridge, or context data.
@@ -9422,17 +9443,44 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             await self._reply(event, SAFE_CONFINEMENT_REPLY)
             event.stop_event()
             return
-        temperature = compose_reply_temperature(
-            decision.get("warmth_projection", {}).get("tier"),
-            **self._bounded_p4_reply_temperature_signals(event),
-        )
+        p4_cap = _single_line(decision.get("warmth_projection", {}).get("tier"), 24) if decision.get("decision") != "skip" else ""
+        transient = self._bounded_expression_state_signals(event)
+        expression_projection: dict[str, Any] = {}
         try:
-            setattr(req, "_private_companion_reply_temperature", temperature)
+            sender_id = self._canonical_private_user_id(str(event.get_sender_id()))
+        except Exception:
+            sender_id = ""
+        users = self.data.get("users", {}) if isinstance(getattr(self, "data", None), dict) else {}
+        current_user = users.get(sender_id) if sender_id and isinstance(users, dict) else None
+        expression_builder = getattr(self, "_build_expression_decision_for_user", None)
+        if isinstance(current_user, dict) and callable(expression_builder):
+            try:
+                expression = expression_builder(
+                    current_user,
+                    safety_constraints={"p4_warmth_cap": p4_cap} if p4_cap else {},
+                    passive_reengagement=True,
+                    bot_state={"energy": transient.get("energy"), "mood": transient.get("mood")},
+                    schedule={"label": transient.get("schedule") or ""},
+                )
+                expression_projection = expression.to_dict() if hasattr(expression, "to_dict") else dict(expression or {})
+            except Exception as exc:
+                logger.debug("[PrivateCompanion] 统一表达决策生成失败，使用保守默认值: %s", _single_line(exc, 120))
+        if not expression_projection:
+            fallback = build_expression_decision(
+                {
+                    "bot_state": {"energy": transient.get("energy"), "mood": transient.get("mood")},
+                    "schedule": {"label": transient.get("schedule") or ""},
+                    "safety_constraints": {"p4_warmth_cap": p4_cap} if p4_cap else {},
+                }
+            )
+            expression_projection = fallback.to_dict()
+        try:
+            setattr(req, "_private_companion_expression_decision", expression_projection)
         except Exception:
             pass
-        instruction = _single_line(temperature.get("instruction"), 240)
+        instruction = expression_decision_prompt(expression_projection)
         if instruction and hasattr(req, "system_prompt"):
-            req.system_prompt = f"{str(getattr(req, 'system_prompt', '') or '').rstrip()}\n\n[Reply boundary]\n{instruction}"
+            req.system_prompt = f"{str(getattr(req, 'system_prompt', '') or '').rstrip()}\n\n[Companion expression]\n{instruction}"
 
     @filter.on_llm_request(priority=-22000)
     async def prepare_p5_memory_attestation(self, event: AstrMessageEvent, req: ProviderRequest, *args, **kwargs):
@@ -12676,10 +12724,6 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
         elif is_target_user:
             pass
         if is_target_user:
-            self._create_lifecycle_background_task(
-                self._refresh_persona_relationship(user_id, user_snapshot, trigger="inbound"),
-                label="refresh_persona_relationship_inbound",
-            )
             self._create_lifecycle_background_task(
                 self._maybe_refresh_companion_memory(user_id, user_snapshot),
                 label="refresh_companion_memory_inbound",

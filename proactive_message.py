@@ -515,6 +515,18 @@ class ProactiveMessageMixin:
         *,
         now: float,
     ) -> str:
+        # The external Proactive Chat route is only a candidate source.  It
+        # must consume the same boundary and allowance decision as the native
+        # scheduler before it reserves a sending slot.
+        relationship_gate = getattr(self, "_current_relationship_gate_mode", None)
+        emotion_gate = getattr(self, "_current_emotion_gate_mode", None)
+        try:
+            if callable(relationship_gate) and relationship_gate(user, now=now) == "backoff":
+                return "expression_contact_boundary"
+            if callable(emotion_gate) and emotion_gate(user, now=now) == "hurt":
+                return "expression_interaction_hurt"
+        except Exception:
+            return "expression_boundary_check_unavailable"
         rest_gate = getattr(self, "_proactive_rest_block_until", None)
         if callable(rest_gate):
             try:
@@ -547,6 +559,7 @@ class ProactiveMessageMixin:
                 pass
         quiet_checker = getattr(self, "_is_quiet_time", None)
         insomnia_checker = getattr(self, "_can_send_insomnia_night_message", None)
+        quiet = False
         try:
             quiet = bool(quiet_checker()) if callable(quiet_checker) else False
             insomnia_allowed = bool(insomnia_checker(user)) if callable(insomnia_checker) else False
@@ -554,15 +567,41 @@ class ProactiveMessageMixin:
                 return "private_companion_quiet_hours"
         except Exception:
             pass
-        relation = user.get("relationship_state")
-        if isinstance(relation, dict):
-            mode = _single_line(relation.get("mode"), 24)
-            blocked_until = max(
-                _safe_float(relation.get("backoff_until"), 0),
-                _safe_float(relation.get("hurt_until"), 0),
+
+        daily_limit_getter = getattr(self, "_effective_user_daily_limit", None)
+        unlimited_checker = getattr(self, "_proactive_daily_limit_is_unlimited", None)
+        reset_daily = getattr(self, "_reset_daily_counter_if_needed", None)
+        try:
+            if callable(reset_daily):
+                reset_daily(user)
+            if not callable(daily_limit_getter):
+                return "expression_allowance_unavailable"
+            daily_limit = _safe_int(daily_limit_getter(user), 0, 0)
+            unlimited = bool(unlimited_checker(daily_limit)) if callable(unlimited_checker) else False
+            if daily_limit <= 0:
+                return "expression_proactive_budget_zero"
+            if not unlimited and _safe_int(user.get("sent_today"), 0, 0) >= daily_limit:
+                return "expression_proactive_budget_exhausted"
+        except Exception:
+            return "expression_allowance_unavailable"
+
+        expression_builder = getattr(self, "_build_expression_decision_for_user", None)
+        try:
+            if not callable(expression_builder):
+                return "expression_decision_unavailable"
+            decision = expression_builder(
+                user,
+                proactive_candidate={"eligible": True, "dynamic_allowance": daily_limit},
+                schedule={"quiet_hours": quiet},
             )
-            if mode in {"backoff", "hurt", "refusing"} and blocked_until > now:
-                return "relationship_backoff"
+            projection = decision.to_dict() if hasattr(decision, "to_dict") else dict(decision or {})
+            blocker = _single_line(projection.get("blocker"), 40)
+            if blocker:
+                return f"expression_{blocker}"
+            if _safe_int(projection.get("proactive_budget"), 0, 0) <= 0:
+                return "expression_proactive_budget_zero"
+        except Exception:
+            return "expression_decision_unavailable"
         collision_window = max(
             10,
             min(
@@ -1980,10 +2019,29 @@ class ProactiveMessageMixin:
         labeler = getattr(self, "_private_user_role_label", None)
         label = labeler(role) if callable(labeler) else ("主要用户" if role == "owner" else "次要用户")
         profile = self._relationship_profile(user if isinstance(user, dict) else {})
-        level = _single_line(profile.get("level"), 20) or "熟悉"
-        preference = _single_line(profile.get("preference"), 20) or "普通"
+        expression_builder = getattr(self, "_build_expression_decision_for_user", None)
+        expression: dict[str, Any] = {}
+        if callable(expression_builder):
+            try:
+                decision = expression_builder(
+                    user if isinstance(user, dict) else {},
+                    proactive_candidate={"eligible": True, "daily_allowance": 1},
+                )
+                expression = decision.to_dict() if hasattr(decision, "to_dict") else dict(decision or {})
+            except Exception:
+                expression = {}
         note = _single_line(user.get("proactive_boundary_note"), 80) if isinstance(user, dict) else ""
-        parts = [f"当前用户角色：{label}", f"关系熟悉度：{level}", f"互动偏好：{preference}"]
+        parts = [
+            f"当前用户角色：{label}",
+            f"长期关系：{_single_line(profile.get('stage_label'), 20) or '初识'}",
+            f"当前互动表达：{_single_line(profile.get('interaction_label'), 20) or '放松'}",
+        ]
+        if expression:
+            parts.append(
+                f"统一表达决策：档位={_single_line(expression.get('expression_band'), 20) or 'relaxed'}，"
+                f"语气={_single_line(expression.get('tone'), 20) or 'steady'}，"
+                f"追问={'允许' if expression.get('followup') else '关闭'}"
+            )
         if note:
             parts.append(f"用户级备注：{note}")
         return "；".join(parts)
@@ -2546,6 +2604,7 @@ class ProactiveMessageMixin:
         temperature_label = _single_line(temperature.get("label"), 60)
         temperature_score = _safe_float(temperature.get("score"), 0.55)
         motivation = readiness.get("motivation") if isinstance(readiness.get("motivation"), dict) else {}
+        expression_decision = readiness.get("expression_decision") if isinstance(readiness.get("expression_decision"), dict) else {}
 
         lines = ["【这次主动的内在约束】"]
         troubleshooting_hint = self._proactive_troubleshooting_request_hint(user)
@@ -2708,7 +2767,7 @@ class ProactiveMessageMixin:
     ) -> str:
         state = self.data.get("daily_state", {})
         last_user_message = _single_line(user.get("last_user_message"), 80)
-        profile = self._relationship_profile(user)
+        relationship_fact = self._format_proactive_relationship_fact(user)
         tts_prompt = self._get_tts_prompt_text(target)
         req = self._voice_requirement_profile(target)
         state_hint = self._format_state_for_framework_prompt(
@@ -2726,7 +2785,7 @@ class ProactiveMessageMixin:
 - 对方称呼：{name}
 - 主动原因：{reason}
 - 最近一句用户消息：{last_user_message or "（暂无）"}
-- 关系画像：{profile['level']}｜偏好：{profile['preference']}
+- 陪伴表达：{relationship_fact}
 - 当前状态底色：{state_hint or "今天整体比较平稳。"}
 - 当前会话 TTS 规则：{tts_prompt or "（当前没有额外 TTS 提示词,就按人格自己的语音习惯来）"}
 - 当前语音格式重点：{req['summary']}
@@ -3300,6 +3359,15 @@ class ProactiveMessageMixin:
                 target_id=_single_line(user.get("user_id") or user.get("id"), 80) if isinstance(user, dict) else "",
                 context_owner=user if isinstance(user, dict) else None,
                 stage_owner=user if isinstance(user, dict) else None,
+            )
+        if expression_decision:
+            lines.append(
+                "统一表达："
+                f"档位={_single_line(expression_decision.get('expression_band'), 24) or 'relaxed'}；"
+                f"语气={_single_line(expression_decision.get('tone'), 24) or 'steady'}；"
+                f"距离={_single_line(expression_decision.get('address_style'), 24) or 'neutral'}；"
+                f"追问={'允许' if expression_decision.get('followup') else '关闭'}；"
+                f"主动额度={_safe_int(expression_decision.get('proactive_budget'), 0, 0)}。"
             )
             if expression_voice:
                 reply_style = f"{reply_style}\n\n{expression_voice}".strip()
@@ -6651,7 +6719,7 @@ Output:
         persona = self._get_default_persona_prompt()
         state = self.data.get("daily_state", {})
         last_user_message = _single_line(user.get("last_user_message"), 80)
-        profile = self._relationship_profile(user)
+        relationship_fact = self._format_proactive_relationship_fact(user)
         tts_prompt = self._get_tts_prompt_text(target)
         prompt = f"""
 你正在替角色写一条马上要发出去的语音。这条语音是真的会被 TTS 念出来,不是文字陪聊。
@@ -6661,7 +6729,7 @@ Output:
 
 【对象】
 称呼：{name}
-关系：{profile['level']}｜偏好：{profile['preference']}
+陪伴表达：{relationship_fact}
 最近一句：{last_user_message or '（暂无）'}
 
 【主动原因】

@@ -29,7 +29,9 @@ from .constants import DEFAULT_DAILY_PLAN_ITEMS, PAGE_FONT_NAMES, PAGE_THEME_NAM
 from .config_migration import _ensure_config_parent_dir
 from .diagnostic_envelope import DIAGNOSTIC_ENVELOPE_VERSION, diagnostic_test_id, normalize_diagnostic_result
 from .helpers import _flat_get, _normalize_timezone_name, _path_text, _redact_outbound_secrets, _safe_int, _set_into_config, _set_today_key_timezone, _strip_internal_message_blocks, _text_looks_garbled, _text_similarity, _today_key
+from .companion_interaction_expression import current_interaction_projection
 from .reference_asset_gate import ReferenceAssetGate
+from .relationship_ledger import normalize_relationship_mode, relationship_ledger_summary
 from .relationship_policy import (
     normalize_relationship_stage_policy,
     relationship_stage_for_score,
@@ -181,6 +183,51 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             reply_band = "low"
 
         relationship_intimacy = self._relationship_intimacy_projection(self._int(user.get("relationship_score")))
+        role = self.plugin._private_user_role(user, str(user.get("user_id") or "")) if hasattr(self.plugin, "_private_user_role") else str(user.get("relationship_role") or "friend")
+        relationship_mode = normalize_relationship_mode(user.get("relationship_mode"), role)
+        relationship_changes = relationship_ledger_summary(user)
+        relationship_intimacy["trend"] = relationship_changes.get("trend", "steady")
+        relationship_intimacy["recent_delta"] = relationship_changes.get("recent_delta", 0)
+        current_interaction = current_interaction_projection(
+            user.get("current_interaction"),
+            relationship_role=role,
+            relationship_mode=relationship_mode,
+            now=time.time(),
+        )
+        expression_projection = {
+            "contract": "companion_interaction_expression.v1",
+            "status": "configured_projection",
+            "expression_band": current_interaction.get("expression_band") or "relaxed",
+            "tone": "steady",
+            "response_length": "balanced",
+            "initiative": "passive_only",
+            "safety_mode": "live_event_not_evaluated",
+            "blocker": "",
+            "reason_codes": [],
+        }
+        expression_builder = getattr(self.plugin, "_build_expression_decision_for_user", None)
+        if callable(expression_builder):
+            try:
+                raw_expression = expression_builder(user, passive_reengagement=True)
+                raw_projection = raw_expression.to_dict() if hasattr(raw_expression, "to_dict") else dict(raw_expression or {})
+                expression_projection.update(
+                    {
+                        "contract": self._single_line(raw_projection.get("contract"), 80) or "companion_interaction_expression.v1",
+                        "expression_band": self._single_line(raw_projection.get("expression_band"), 24) or "relaxed",
+                        "tone": self._single_line(raw_projection.get("tone"), 24) or "steady",
+                        "response_length": self._single_line(raw_projection.get("response_length"), 24) or "balanced",
+                        "initiative": self._single_line(raw_projection.get("initiative"), 24) or "passive_only",
+                        "safety_mode": self._single_line(raw_projection.get("safety_mode"), 40) or "normal",
+                        "blocker": self._single_line(raw_projection.get("blocker"), 40),
+                        "reason_codes": [
+                            self._single_line(code, 48)
+                            for code in list(raw_projection.get("reason_codes") or [])[:8]
+                            if self._single_line(code, 48)
+                        ],
+                    }
+                )
+            except Exception:
+                pass
         memory_phase = {"status": "unavailable", "phase": "unknown", "momentum_band": "unknown"}
         getter = getattr(self.plugin, "_memory_companion_peek_relationship_phase", None)
         session_id = self._single_line(user.get("umo"), 200)
@@ -208,11 +255,14 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
                 "band": relationship_intimacy["phase"]["label"],
             },
             "relationship_stage": self._single_line(relationship_stage, 24) or "unclassified",
+            "relationship_mode": relationship_mode,
             "relationship_intimacy": relationship_intimacy,
+            "relationship_changes": relationship_changes,
+            "current_interaction": current_interaction,
             "interaction": {"inbound_count": inbound, "reply_count": replies, "reply_band": reply_band},
             "memory_phase": memory_phase,
             "network": network,
-            "reply_temperature": {"status": "live_chat_only"},
+            "expression_decision": expression_projection,
         }
 
     def _create_page_background_task(self, operation: Any, *, label: str) -> asyncio.Task | None:
@@ -9836,31 +9886,6 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         )
         relationship_stage = ""
         rel_state = user.get("relationship_state") if isinstance(user.get("relationship_state"), dict) else {}
-        if isinstance(rel_state, dict):
-            relationship_stage = self._single_line(rel_state.get("stage"), 12)
-        profile_getter = getattr(self.plugin, "_relationship_profile", None)
-        if not relationship_stage and callable(profile_getter):
-            try:
-                profile = profile_getter(user)
-                if isinstance(profile, dict):
-                    relationship_stage = self._single_line(profile.get("level"), 12)
-            except Exception:
-                relationship_stage = ""
-        if relationship_stage not in {"亲近", "熟悉", "陌生"}:
-            persona_profile = user.get("persona_relationship") if isinstance(user.get("persona_relationship"), dict) else {}
-            relationship_stage = self._single_line(persona_profile.get("level"), 12) if isinstance(persona_profile, dict) else ""
-        if relationship_stage not in {"亲近", "熟悉", "陌生"}:
-            score = self._int(user.get("relationship_score"))
-            inbound_count = self._int(user.get("inbound_count"))
-            proactive_count = self._int(user.get("proactive_sent_count"))
-            reply_count = self._int(user.get("reply_count"))
-            reply_rate = reply_count / proactive_count if proactive_count > 0 else 0.0
-            if score >= 16 and reply_rate >= 0.35:
-                relationship_stage = "亲近"
-            elif score >= 3 or inbound_count >= 1 or reply_rate >= 0.2:
-                relationship_stage = "熟悉"
-            else:
-                relationship_stage = "陌生"
         role = self.plugin._private_user_role(user, user_id_text) if hasattr(self.plugin, "_private_user_role") else ""
         role_labeler = getattr(self.plugin, "_private_user_role_label", None)
         role_label = role_labeler(role) if callable(role_labeler) else ("主要用户" if role == "owner" else "次要用户")
@@ -9868,6 +9893,36 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         pending_emotion_judgement = self._emotion_pending_judgement_summary(user.get("pending_emotion_judgement"))
         last_emotion_judgement_error = self._single_line(user.get("last_emotion_judgement_error"), 160)
         relationship_intimacy = self._relationship_intimacy_projection(self._int(user.get("relationship_score")))
+        relationship_mode = normalize_relationship_mode(user.get("relationship_mode"), role)
+        ledger_summary = relationship_ledger_summary(user)
+        relationship_intimacy["trend"] = ledger_summary.get("trend", "steady")
+        relationship_intimacy["recent_delta"] = ledger_summary.get("recent_delta", 0)
+        current_interaction = current_interaction_projection(
+            user.get("current_interaction"),
+            relationship_role=role,
+            relationship_mode=relationship_mode,
+            now=time.time(),
+        )
+        if relationship_mode == "owner_exclusive":
+            relationship_intimacy["owner_exclusive"] = {
+                "label": self._single_line(getattr(self.plugin, "owner_exclusive_label", "专属联结"), 20) or "专属联结",
+                "tone": self._single_line(getattr(self.plugin, "owner_exclusive_tone", "温暖、亲近、稳定"), 120),
+                "address_level": self._single_line(
+                    getattr(self.plugin, "owner_exclusive_address_style", "优先使用已确认的专属称呼"),
+                    100,
+                ),
+                "proactive_care_limit": max(0, self._int(getattr(self.plugin, "owner_exclusive_proactive_limit", 6))),
+                "fixed": True,
+            }
+            relationship_stage = self._single_line(
+                getattr(self.plugin, "owner_exclusive_label", "专属联结"),
+                20,
+            ) or "专属联结"
+        else:
+            relationship_stage = self._single_line(
+                (relationship_intimacy.get("phase") or {}).get("label"),
+                20,
+            ) or relationship_stage
         return {
             "user_id": user_id_text,
             "display_name": display_name,
@@ -9939,12 +9994,25 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "reply_count": user.get("reply_count", 0),
             "proactive_sent_count": user.get("proactive_sent_count", 0),
             "relationship_score": user.get("relationship_score", 0),
+            "relationship_mode": relationship_mode,
+            "relationship_mode_label": (
+                self._single_line(getattr(self.plugin, "owner_exclusive_label", "专属联结"), 20) or "专属联结"
+                if relationship_mode == "owner_exclusive"
+                else "普通关系"
+            ),
             "relationship_basis": {
                 "value": relationship_intimacy["value"],
                 "band": relationship_intimacy["phase"]["label"],
             },
             "relationship_intimacy": relationship_intimacy,
             "relationship_stage": relationship_stage,
+            "relationship_ledger": ledger_summary,
+            "current_interaction": current_interaction,
+            "expression_authority": {
+                "current_interaction": "authoritative",
+                "expression_decision": "authoritative",
+                "relationship_state": "legacy_compat_read_only",
+            },
             "relationship_state": relationship_state,
             "pending_emotion_judgement": pending_emotion_judgement,
             "last_emotion_judgement_error": last_emotion_judgement_error,
@@ -9990,7 +10058,11 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "last_intent_confidence",
             "last_emotion_confidence",
         }
-        summary: dict[str, Any] = {}
+        summary: dict[str, Any] = {
+            "compatibility": "legacy_read_only",
+            "authoritative": False,
+            "current_authority": "current_interaction",
+        }
         for key, limit in scalar_limits.items():
             if key in state:
                 summary[key] = self._single_line(state.get(key), limit)
@@ -10095,12 +10167,13 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         return None
 
     def _worldbook_member_profile_summary(self, user_id: str, item: dict[str, Any]) -> dict[str, Any]:
+        observation_only = bool(item.get("observation_only", False))
         aliases = item.get("aliases") if isinstance(item.get("aliases"), list) else []
         observed = item.get("observed_names") if isinstance(item.get("observed_names"), list) else []
         external_ids = item.get("external_ids") if isinstance(item.get("external_ids"), list) else []
-        memories = self._normalize_important_memories(item.get("important_memories"))
-        pending = item.get("pending_observations") if isinstance(item.get("pending_observations"), list) else []
-        return {
+        memories = [] if observation_only else self._normalize_important_memories(item.get("important_memories"))
+        pending = [] if observation_only else (item.get("pending_observations") if isinstance(item.get("pending_observations"), list) else [])
+        summary = {
             "user_id": self._single_line(user_id, 40),
             "identity_type": self._single_line(item.get("identity_type") or ("qq" if str(user_id).isdigit() else "external"), 20),
             "name": self._single_line(item.get("name"), 60),
@@ -10112,6 +10185,19 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "external_ids": [self._single_line(ext, 80) for ext in external_ids if self._single_line(ext, 80)],
             "linked_qq_user_id": self._single_line(item.get("linked_qq_user_id") or item.get("merged_into_user_id"), 40),
             "linked_bili_profile_id": self._single_line(item.get("linked_bili_profile_id"), 80),
+            "profile_origin": self._single_line(item.get("profile_origin"), 40),
+            "observation_only": observation_only,
+            "proactive_contact_enabled": bool(item.get("proactive_contact_enabled", False)),
+            "private_memory_enabled": bool(item.get("private_memory_enabled", False)),
+            "cross_group_memory_enabled": bool(item.get("cross_group_memory_enabled", False)),
+            "p4_eligible": bool(item.get("p4_eligible", False)),
+            "observed_group_count": len(
+                {
+                    self._single_line(group_id, 80)
+                    for group_id in (item.get("group_observation_scope_ids") if isinstance(item.get("group_observation_scope_ids"), list) else [])
+                    if self._single_line(group_id, 80)
+                }
+            ),
             "content": self._single_line(item.get("content"), 260),
             "identity_note": self._single_line(item.get("identity_note") or item.get("note") or item.get("content"), 500),
             "boundary_note": self._single_line(item.get("boundary_note"), 500),
@@ -10120,6 +10206,16 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "source_entries": item.get("source_entries") if isinstance(item.get("source_entries"), list) else [],
             "note": self._single_line(item.get("note"), 500),
         }
+        if observation_only:
+            summary.update(
+                {
+                    "proactive_contact_enabled": False,
+                    "private_memory_enabled": False,
+                    "cross_group_memory_enabled": False,
+                    "p4_eligible": False,
+                }
+            )
+        return summary
 
     def _behavior_habit_summary(self, user: dict[str, Any]) -> dict[str, Any]:
         formatter = getattr(self.plugin, "_qualified_user_behavior_habits", None)
@@ -13042,9 +13138,22 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "default_nickname_strategy",
             "default_relationship_role",
             "default_relationship_score",
+            "default_interaction_band",
             "default_proactive_enabled",
             "default_proactive_daily_limit",
             "relationship_stage_policy",
+            "owner_exclusive_label",
+            "owner_exclusive_tone",
+            "owner_exclusive_address_style",
+            "owner_exclusive_proactive_limit",
+            "relationship_event_window_minutes",
+            "relationship_positive_event_cap",
+            "relationship_negative_event_cap",
+            "relationship_positive_daily_cap",
+            "relationship_decay_grace_days",
+            "relationship_decay_early_per_day",
+            "relationship_decay_middle_per_day",
+            "relationship_decay_late_per_day",
             "reply_style_prompt",
             "enable_persona_voice_channels",
             "persona_conversation_voice_prompt",
@@ -15605,9 +15714,22 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "default_nickname_strategy",
             "default_relationship_role",
             "default_relationship_score",
+            "default_interaction_band",
             "default_proactive_enabled",
             "default_proactive_daily_limit",
             "relationship_stage_policy",
+            "owner_exclusive_label",
+            "owner_exclusive_tone",
+            "owner_exclusive_address_style",
+            "owner_exclusive_proactive_limit",
+            "relationship_event_window_minutes",
+            "relationship_positive_event_cap",
+            "relationship_negative_event_cap",
+            "relationship_positive_daily_cap",
+            "relationship_decay_grace_days",
+            "relationship_decay_early_per_day",
+            "relationship_decay_middle_per_day",
+            "relationship_decay_late_per_day",
             "reply_style_prompt",
             "enable_persona_voice_channels",
             "persona_conversation_voice_prompt",
@@ -16041,6 +16163,24 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             return "friend"
         if key == "default_relationship_score":
             return self._int(value, 0, -1200, 1200)
+        if key == "default_interaction_band":
+            text = self._single_line(value, 24).lower()
+            return text if text in {"avoidant", "hurt", "relaxed", "lively", "warm"} else "relaxed"
+        if key == "owner_exclusive_proactive_limit":
+            return self._int(value, 6, 0, 30)
+        relationship_integer_settings = {
+            "relationship_event_window_minutes": (30, 1, 1440),
+            "relationship_positive_event_cap": (4, 1, 30),
+            "relationship_negative_event_cap": (12, 1, 60),
+            "relationship_positive_daily_cap": (12, 0, 120),
+            "relationship_decay_grace_days": (3, 0, 30),
+            "relationship_decay_early_per_day": (2, 0, 30),
+            "relationship_decay_middle_per_day": (5, 0, 30),
+            "relationship_decay_late_per_day": (8, 0, 30),
+        }
+        if key in relationship_integer_settings:
+            default, minimum, maximum = relationship_integer_settings[key]
+            return self._int(value, default, minimum, maximum)
         if key == "default_proactive_daily_limit":
             return self._int(value, 0, 0, 30)
         expression_modes = {
@@ -17435,15 +17575,38 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         pending_observation_total = self._int(data.get("worldbook_pending_observation_total")) if "worldbook_pending_observation_total" in data else 0
         group_count = self._int(data.get("worldbook_group_profile_count")) if "worldbook_group_profile_count" in data else 0
         entry_count = self._int(data.get("worldbook_entry_count")) if "worldbook_entry_count" in data else len(entries)
+        projection_stats = data.get("group_observation_profile_projection_stats") if isinstance(data.get("group_observation_profile_projection_stats"), dict) else {}
+        projection_counts_raw = projection_stats.get("counts") if isinstance(projection_stats.get("counts"), dict) else {}
+        projection_codes = (
+            "created",
+            "updated",
+            "failed",
+            "skipped_empty_message",
+            "skipped_group_not_allowed",
+            "skipped_member_profiles_disabled",
+            "skipped_missing_sender",
+            "skipped_profile_handler_unavailable",
+            "skipped_invalid_identity",
+            "skipped_existing_authoritative_profile",
+        )
+        projection_counts = {
+            code: self._clamp_int(projection_counts_raw.get(code), 0, 0, 999999)
+            for code in projection_codes
+            if self._clamp_int(projection_counts_raw.get(code), 0, 0, 999999)
+        }
+        last_projection_code = self._single_line(projection_stats.get("last_result_code"), 48)
+        if last_projection_code not in projection_codes:
+            last_projection_code = ""
         profile_items = []
         for user_id, item in profiles.items():
             if not isinstance(item, dict):
                 continue
+            observation_only = bool(item.get("observation_only", False))
             aliases = item.get("aliases") if isinstance(item.get("aliases"), list) else []
             observed = item.get("observed_names") if isinstance(item.get("observed_names"), list) else []
             external_ids = item.get("external_ids") if isinstance(item.get("external_ids"), list) else []
-            memories = self._normalize_important_memories(item.get("important_memories"))
-            pending = item.get("pending_observations") if isinstance(item.get("pending_observations"), list) else []
+            memories = [] if observation_only else self._normalize_important_memories(item.get("important_memories"))
+            pending = [] if observation_only else (item.get("pending_observations") if isinstance(item.get("pending_observations"), list) else [])
             pending_items = []
             for raw in pending[:8]:
                 if not isinstance(raw, dict):
@@ -17475,7 +17638,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
                     "linked_bili_profile_id": self._single_line(item.get("linked_bili_profile_id"), 80),
                     "auto_registration_pending": bool(item.get("auto_registration_pending", False)),
                     "profile_origin": self._single_line(item.get("profile_origin"), 40),
-                    "observation_only": bool(item.get("observation_only", False)),
+                    "observation_only": observation_only,
                     "proactive_contact_enabled": bool(item.get("proactive_contact_enabled", False)),
                     "relationship_state": self._single_line(item.get("relationship_state"), 24) or "neutral",
                     "affinity_score": self._int(item.get("affinity_score")),
@@ -17494,6 +17657,8 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
                     "note": self._single_line(item.get("note"), 500),
                 }
             )
+            if observation_only:
+                profile_items[-1]["proactive_contact_enabled"] = False
         profile_items.sort(key=lambda item: (not item.get("enabled", True), item.get("name") or item.get("user_id")))
         if "worldbook_member_profile_count" not in data:
             member_count = len(profile_items)
@@ -17529,6 +17694,12 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "enabled_member_count": enabled_member_count,
             "pending_observation_total": pending_observation_total,
             "group_count": group_count,
+            "group_observation_projection": {
+                "last_result_code": last_projection_code,
+                "last_result_at": self.plugin._format_timestamp_elapsed(projection_stats.get("last_result_at", 0)),
+                "counts": projection_counts,
+                "total": sum(projection_counts.values()),
+            },
             "last_import": self.plugin._format_timestamp_elapsed(state.get("last_import_at", 0)),
             "source_files": state.get("source_files") if isinstance(state.get("source_files"), list) else [],
             "members": profile_items[:120],

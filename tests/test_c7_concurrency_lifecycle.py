@@ -43,7 +43,7 @@ class CompanionConcurrencyStaticTests(unittest.TestCase):
         self.assertIn("async def _temporarily_release_data_lock", source)
         self.assertGreaterEqual(source.count("async with self._temporarily_release_data_lock()"), 12)
         self.assertIn('label="refresh_group_episode"', source)
-        self.assertIn('label="refresh_persona_relationship_inbound"', source)
+        self.assertNotIn('label="refresh_persona_relationship_inbound"', source)
 
     def test_untracked_main_background_tasks_are_not_left_in_message_paths(self):
         source = (ROOT / "main.py").read_text(encoding="utf-8")

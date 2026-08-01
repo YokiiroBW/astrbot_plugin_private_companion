@@ -104,7 +104,12 @@ from .dreaming import (
     weighted_unique_fragment_sample,
 )
 from .helpers import _date_key, _normalize_photo_subject_owner, _now_ts, _photo_subject_owner_prompt_label, _safe_float, _safe_int, _single_line, _strip_internal_message_blocks, _today_key
-from .relationship_policy import relationship_stage_for_score, relationship_stage_prompt
+from .relationship_policy import relationship_stage_for_score
+from .companion_interaction_expression import (
+    build_expression_decision,
+    current_interaction_projection,
+    expression_decision_prompt,
+)
 from .planning import (
     build_daily_plan_prompt,
     build_detail_enhancement_prompt,
@@ -300,6 +305,7 @@ class UserMemoryMixin:
         return [item for _, item in weighted[: max(1, limit)]]
 
     def _relationship_profile(self, user: dict[str, Any]) -> dict[str, Any]:
+        """Compatibility DTO projected only from the unified expression inputs."""
         proactive_count = _safe_int(user.get("proactive_sent_count"), 0)
         reply_count = _safe_int(user.get("reply_count"), 0)
         inbound_count = _safe_int(user.get("inbound_count"), 0)
@@ -307,526 +313,50 @@ class UserMemoryMixin:
         reply_rate_available = proactive_count > 0
         reply_rate = reply_count / proactive_count if reply_rate_available else 0.0
         reply_rate_label = f"{reply_rate:.0%}" if reply_rate_available else "暂无样本"
-        persona_profile = user.get("persona_relationship", {})
-        if isinstance(persona_profile, dict) and persona_profile.get("level"):
-            level = str(persona_profile.get("level"))
-            preference = str(persona_profile.get("preference") or "普通")
-            score = _safe_int(persona_profile.get("score"), score, 0, 100)
+        policy = (
+            getattr(self, "relationship_stage_policy", None)
+            if bool(getattr(self, "enable_custom_relationship_stage_policy", False))
+            else None
+        )
+        stage = relationship_stage_for_score(score, policy)["phase"]
+        stage_key = str(stage.get("key") or "acquaintance")
+        if stage_key in {"deeply_distant", "strongly_distant", "distant"}:
+            level = "陌生"
+        elif stage_key in {"acquaintance", "familiar"}:
+            level = "熟悉"
         else:
-            level, preference = self._fallback_relationship_level(score, reply_rate, inbound_count, proactive_count)
+            level = "亲近"
+        role_getter = getattr(self, "_private_user_role", None)
+        try:
+            role = role_getter(user, str(user.get("user_id") or "")) if callable(role_getter) else str(user.get("relationship_role") or "friend")
+        except Exception:
+            role = str(user.get("relationship_role") or "friend")
+        interaction = current_interaction_projection(
+            user.get("current_interaction"),
+            relationship_role=role,
+            relationship_mode=str(user.get("relationship_mode") or "normal"),
+            now=_now_ts(),
+        )
         return {
             "level": level,
             "reply_rate": reply_rate,
             "reply_rate_available": reply_rate_available,
             "reply_rate_label": reply_rate_label,
-            "preference": preference,
+            "preference": str(interaction.get("label") or "放松"),
             "score": score,
             "inbound_count": inbound_count,
             "proactive_count": proactive_count,
             "reply_count": reply_count,
-            "note": (
-                str(persona_profile.get("note") or "")
-                if isinstance(persona_profile, dict) else ""
-            ),
+            "note": "由长期关系阶段与当前互动状态统一投影",
+            "stage_key": stage_key,
+            "stage_label": str(stage.get("label") or ""),
+            "interaction_band": str(interaction.get("expression_band") or "relaxed"),
+            "interaction_label": str(interaction.get("label") or "放松"),
         }
-
-    def _format_emotion_residue_hint(self, user: dict[str, Any]) -> str:
-        if not bool(getattr(self, "enable_emotion_simulation", True)):
-            return ""
-        rel_state = user.get("relationship_state")
-        if not isinstance(rel_state, dict):
-            return ""
-        mode = str(rel_state.get("mode") or "normal")
-        now = _now_ts()
-        mood_score = self._decay_relationship_mood_score(rel_state, now=now)
-        hurt_active = _safe_float(rel_state.get("hurt_until"), 0) > now
-        hurt_threshold = _safe_int(getattr(self, "emotional_gate_hurt_threshold", 70), 70, 10, 100)
-        refuse_threshold = _safe_int(getattr(self, "emotional_gate_refuse_threshold", 90), 90, 20, 100)
-        regulation_hint = self._format_gross_emotion_regulation_hint(rel_state)
-        regulation = rel_state.get("emotion_regulation")
-        regulation_strategy = str(regulation.get("strategy") or "") if isinstance(regulation, dict) else ""
-        if mode == "refusing" and hurt_active and abs(mood_score) >= refuse_threshold:
-            base = "对用户刚才的言行还有些不满,表现得回避一点；回复短一些、安静一些,先别急着贴近。"
-            return f"{base} {regulation_hint}" if regulation_hint and regulation_strategy != "response_modulation" else base
-        if mode == "hurt" and hurt_active and abs(mood_score) >= hurt_threshold:
-            base = "被用户刚才的言行伤到心里,还没有完全恢复；语气放轻、放慢一点,别急着热情贴近。"
-            return f"{base} {regulation_hint}" if regulation_hint and regulation_strategy != "response_modulation" else base
-        dimension_hint = self._format_izard_emotion_dimension_hint(rel_state)
-        plutchik_hint = self._format_plutchik_emotion_hint(rel_state)
-        return " ".join(item for item in (dimension_hint, plutchik_hint, regulation_hint) if item).strip()
-
-    def _emotion_dimension_baseline(self) -> dict[str, int]:
-        return {"pleasantness": 0, "tension": 12, "arousal": 20, "certainty": 60}
-
-    def _move_emotion_dimension_toward(self, value: int, target: int, amount: int) -> int:
-        if value < target:
-            return min(target, value + amount)
-        if value > target:
-            return max(target, value - amount)
-        return value
-
-    def _decay_izard_emotion_dimensions(self, state: dict[str, Any], *, now: float | None = None) -> dict[str, int]:
-        now = now or _now_ts()
-        baseline = self._emotion_dimension_baseline()
-        raw = state.get("emotion_dimensions")
-        dims = dict(raw) if isinstance(raw, dict) else {}
-        last_ts = _safe_float(dims.get("updated_ts"), _safe_float(state.get("mood_updated_ts"), now))
-        hours = max(0.0, (now - last_ts) / 3600.0) if last_ts > 0 else 0.0
-        recovery = max(1, _safe_int(getattr(self, "emotional_gate_recovery_per_hour", 24), 24, 1, 60))
-        steps = max(0, int(hours * recovery))
-        result: dict[str, int] = {}
-        for key, target in baseline.items():
-            minimum = -100 if key == "pleasantness" else 0
-            value = _safe_int(dims.get(key), target, minimum, 100)
-            if steps > 0:
-                amount = max(1, steps)
-                if key == "pleasantness":
-                    amount = max(1, int(steps * 0.75))
-                elif key == "certainty":
-                    amount = max(1, int(steps * 0.55))
-                result[key] = self._move_emotion_dimension_toward(value, target, amount)
-            else:
-                result[key] = value
-        result["updated_ts"] = int(now)
-        state["emotion_dimensions"] = result
-        return result
-
-    def _nudge_emotion_dimension(self, dims: dict[str, int], key: str, delta: int) -> None:
-        minimum = -100 if key == "pleasantness" else 0
-        dims[key] = max(minimum, min(100, _safe_int(dims.get(key), 0, minimum, 100) + int(delta)))
-
-    def _update_izard_emotion_dimensions(
-        self,
-        state: dict[str, Any],
-        *,
-        event: str,
-        intensity: int,
-        target: str,
-        confidence: float,
-        inbound_intent: str,
-        pressure: int,
-        mode: str,
-        now: float | None = None,
-    ) -> dict[str, int]:
-        dims = self._decay_izard_emotion_dimensions(state, now=now)
-        event = str(event or "neutral")
-        target = str(target or "none")
-        intensity = _safe_int(intensity, 0, 0, 100)
-        confidence = max(0.0, min(1.0, _safe_float(confidence, 0.5, 0.0)))
-        if event == "hurt" and target in {"bot", "ambiguous"}:
-            self._nudge_emotion_dimension(dims, "pleasantness", -max(12, int(intensity * 0.65)))
-            self._nudge_emotion_dimension(dims, "tension", max(18, int(24 + intensity * 0.42)))
-            self._nudge_emotion_dimension(dims, "arousal", max(12, int(16 + intensity * 0.28)))
-            self._nudge_emotion_dimension(dims, "certainty", 8 if target == "bot" and confidence >= 0.82 else -18)
-        elif event == "apology":
-            self._nudge_emotion_dimension(dims, "pleasantness", max(14, int(intensity * 0.45)))
-            self._nudge_emotion_dimension(dims, "tension", -max(18, int(intensity * 0.48)))
-            self._nudge_emotion_dimension(dims, "arousal", -max(8, int(intensity * 0.22)))
-            self._nudge_emotion_dimension(dims, "certainty", max(12, int(intensity * 0.35)))
-        elif event == "comfort":
-            self._nudge_emotion_dimension(dims, "pleasantness", max(10, int(intensity * 0.36)))
-            self._nudge_emotion_dimension(dims, "tension", -max(12, int(intensity * 0.42)))
-            self._nudge_emotion_dimension(dims, "arousal", -max(6, int(intensity * 0.18)))
-            self._nudge_emotion_dimension(dims, "certainty", max(8, int(intensity * 0.28)))
-        elif event == "praise":
-            self._nudge_emotion_dimension(dims, "pleasantness", max(10, int(intensity * 0.5)))
-            self._nudge_emotion_dimension(dims, "tension", -max(5, int(intensity * 0.25)))
-            self._nudge_emotion_dimension(dims, "arousal", max(4, int(intensity * 0.18)))
-            self._nudge_emotion_dimension(dims, "certainty", max(6, int(intensity * 0.25)))
-        elif event == "comfort_need":
-            self._nudge_emotion_dimension(dims, "pleasantness", -14)
-            self._nudge_emotion_dimension(dims, "tension", max(10, int(intensity * 0.28)))
-            self._nudge_emotion_dimension(dims, "arousal", max(6, int(intensity * 0.16)))
-            self._nudge_emotion_dimension(dims, "certainty", 5)
-        elif event == "external_negative":
-            self._nudge_emotion_dimension(dims, "pleasantness", -8)
-            self._nudge_emotion_dimension(dims, "tension", max(8, int(intensity * 0.25)))
-            self._nudge_emotion_dimension(dims, "arousal", max(6, int(intensity * 0.22)))
-            self._nudge_emotion_dimension(dims, "certainty", 8)
-        elif inbound_intent == "boundary" or mode == "backoff":
-            self._nudge_emotion_dimension(dims, "pleasantness", -8)
-            self._nudge_emotion_dimension(dims, "tension", 18 if pressure >= 2 else 10)
-            self._nudge_emotion_dimension(dims, "arousal", -4)
-            self._nudge_emotion_dimension(dims, "certainty", 18)
-        elif inbound_intent in {"intimacy", "play"} and mode in {"warming", "attached"}:
-            self._nudge_emotion_dimension(dims, "pleasantness", 10 if mode == "warming" else 16)
-            self._nudge_emotion_dimension(dims, "tension", -8)
-            self._nudge_emotion_dimension(dims, "arousal", 6)
-            self._nudge_emotion_dimension(dims, "certainty", 8)
-        dims["updated_ts"] = int(now or _now_ts())
-        state["emotion_dimensions"] = dims
-        return dims
-
-    def _format_izard_emotion_dimension_hint(self, state: dict[str, Any]) -> str:
-        dims = self._decay_izard_emotion_dimensions(state)
-        pleasantness = _safe_int(dims.get("pleasantness"), 0, -100, 100)
-        tension = _safe_int(dims.get("tension"), 12, 0, 100)
-        arousal = _safe_int(dims.get("arousal"), 20, 0, 100)
-        certainty = _safe_int(dims.get("certainty"), 60, 0, 100)
-        if pleasantness <= -45 and tension >= 45:
-            if arousal >= 55:
-                return "情绪底色不愉快、紧张且激动度偏高；回复要短、慢、低刺激,先稳住,不要追问或开玩笑。"
-            return "情绪底色不愉快且紧张,但激动度不高；回复安静一点,先接住,别急着贴近。"
-        if tension >= 60 and certainty <= 38:
-            return "情绪紧张且确信度偏低；不要替用户下结论,多用试探和确认,少做强判断。"
-        if pleasantness >= 35 and tension <= 30 and certainty >= 55:
-            return "情绪底色较愉快且放松；可以自然一点、轻一点靠近,但仍不要突然过度热情。"
-        if arousal >= 65 and tension >= 40:
-            return "激动度和紧张度都偏高；回复节奏收住,避免长段解释和继续加压。"
-        if certainty <= 30:
-            return "当前确信度偏低；语气保留余地,不要把猜测说死。"
-        return ""
-
-    def _plutchik_emotion_labels(self) -> dict[str, str]:
-        return {
-            "joy": "喜悦",
-            "trust": "信任",
-            "fear": "恐惧",
-            "surprise": "惊讶",
-            "sadness": "悲伤",
-            "disgust": "厌恶",
-            "anger": "愤怒",
-            "anticipation": "期待",
-        }
-
-    def _decay_plutchik_emotions(self, state: dict[str, Any], *, now: float | None = None) -> dict[str, int]:
-        now = now or _now_ts()
-        labels = self._plutchik_emotion_labels()
-        raw = state.get("plutchik_emotions")
-        values = dict(raw) if isinstance(raw, dict) else {}
-        last_ts = _safe_float(values.get("updated_ts"), _safe_float(state.get("mood_updated_ts"), now))
-        hours = max(0.0, (now - last_ts) / 3600.0) if last_ts > 0 else 0.0
-        recovery = max(1, _safe_int(getattr(self, "emotional_gate_recovery_per_hour", 24), 24, 1, 60))
-        decay = max(0, int(hours * recovery))
-        result: dict[str, int] = {}
-        for key in labels:
-            value = _safe_int(values.get(key), 0, 0, 100)
-            result[key] = max(0, value - decay) if decay > 0 else value
-        result["updated_ts"] = int(now)
-        state["plutchik_emotions"] = result
-        state["plutchik_profile"] = self._plutchik_profile_from_basic(result, now=now)
-        return result
-
-    def _nudge_plutchik_emotion(self, emotions: dict[str, int], key: str, delta: int) -> None:
-        if key not in self._plutchik_emotion_labels():
-            return
-        emotions[key] = max(0, min(100, _safe_int(emotions.get(key), 0, 0, 100) + int(delta)))
-
-    def _update_plutchik_emotions(
-        self,
-        state: dict[str, Any],
-        *,
-        event: str,
-        intensity: int,
-        target: str,
-        inbound_intent: str,
-        pressure: int,
-        mode: str,
-        now: float | None = None,
-    ) -> dict[str, Any]:
-        now = now or _now_ts()
-        emotions = self._decay_plutchik_emotions(state, now=now)
-        event = str(event or "neutral")
-        intensity = _safe_int(intensity, 0, 0, 100)
-        if event == "hurt" and target in {"bot", "ambiguous"}:
-            self._nudge_plutchik_emotion(emotions, "sadness", max(16, int(intensity * 0.42)))
-            self._nudge_plutchik_emotion(emotions, "anger", max(14, int(intensity * 0.36)))
-            self._nudge_plutchik_emotion(emotions, "disgust", max(8, int(intensity * 0.22)))
-            self._nudge_plutchik_emotion(emotions, "trust", -max(10, int(intensity * 0.25)))
-        elif event == "apology":
-            self._nudge_plutchik_emotion(emotions, "trust", max(16, int(intensity * 0.48)))
-            self._nudge_plutchik_emotion(emotions, "joy", max(8, int(intensity * 0.24)))
-            self._nudge_plutchik_emotion(emotions, "sadness", -max(12, int(intensity * 0.36)))
-            self._nudge_plutchik_emotion(emotions, "anger", -max(12, int(intensity * 0.42)))
-            self._nudge_plutchik_emotion(emotions, "disgust", -max(8, int(intensity * 0.28)))
-        elif event == "comfort":
-            self._nudge_plutchik_emotion(emotions, "trust", max(12, int(intensity * 0.42)))
-            self._nudge_plutchik_emotion(emotions, "joy", max(6, int(intensity * 0.2)))
-            self._nudge_plutchik_emotion(emotions, "sadness", -max(8, int(intensity * 0.24)))
-            self._nudge_plutchik_emotion(emotions, "fear", -max(6, int(intensity * 0.18)))
-        elif event == "praise":
-            self._nudge_plutchik_emotion(emotions, "joy", max(12, int(intensity * 0.52)))
-            self._nudge_plutchik_emotion(emotions, "trust", max(8, int(intensity * 0.32)))
-            self._nudge_plutchik_emotion(emotions, "anticipation", max(4, int(intensity * 0.18)))
-        elif event == "comfort_need":
-            self._nudge_plutchik_emotion(emotions, "sadness", max(14, int(intensity * 0.35)))
-            self._nudge_plutchik_emotion(emotions, "fear", max(8, int(intensity * 0.2)))
-            self._nudge_plutchik_emotion(emotions, "trust", 6)
-        elif event == "external_negative":
-            self._nudge_plutchik_emotion(emotions, "anger", max(10, int(intensity * 0.3)))
-            self._nudge_plutchik_emotion(emotions, "disgust", max(8, int(intensity * 0.24)))
-            self._nudge_plutchik_emotion(emotions, "surprise", 4)
-        elif inbound_intent == "boundary" or mode == "backoff":
-            self._nudge_plutchik_emotion(emotions, "fear", 12 if pressure >= 2 else 7)
-            self._nudge_plutchik_emotion(emotions, "sadness", 8)
-            self._nudge_plutchik_emotion(emotions, "trust", -8)
-        elif inbound_intent in {"intimacy", "play"} and mode in {"warming", "attached"}:
-            self._nudge_plutchik_emotion(emotions, "joy", 12 if mode == "attached" else 8)
-            self._nudge_plutchik_emotion(emotions, "trust", 14 if mode == "attached" else 9)
-            self._nudge_plutchik_emotion(emotions, "anticipation", 6)
-        emotions["updated_ts"] = int(now)
-        state["plutchik_emotions"] = emotions
-        profile = self._plutchik_profile_from_basic(emotions, now=now)
-        state["plutchik_profile"] = profile
-        return profile
-
-    def _plutchik_profile_from_basic(self, emotions: dict[str, int], *, now: float | None = None) -> dict[str, Any]:
-        labels = self._plutchik_emotion_labels()
-        ordered = sorted(
-            ((key, _safe_int(emotions.get(key), 0, 0, 100)) for key in labels),
-            key=lambda item: item[1],
-            reverse=True,
-        )
-        dominant_key, dominant_value = ordered[0] if ordered else ("", 0)
-        secondary_key, secondary_value = ordered[1] if len(ordered) > 1 else ("", 0)
-        primary_dyads = {
-            frozenset(("joy", "trust")): ("love", "亲近/喜欢"),
-            frozenset(("trust", "fear")): ("submission", "依赖/顺从"),
-            frozenset(("fear", "surprise")): ("awe", "敬畏/惊住"),
-            frozenset(("surprise", "sadness")): ("disapproval", "失望/不认可"),
-            frozenset(("sadness", "disgust")): ("remorse", "懊悔/难受"),
-            frozenset(("disgust", "anger")): ("contempt", "轻蔑/反感"),
-            frozenset(("anger", "anticipation")): ("aggressiveness", "进攻/顶回去"),
-            frozenset(("anticipation", "joy")): ("optimism", "期待/乐观"),
-        }
-        blend_key = ""
-        blend_label = ""
-        if dominant_value >= 28 and secondary_value >= 22:
-            blend = primary_dyads.get(frozenset((dominant_key, secondary_key)))
-            if blend:
-                blend_key, blend_label = blend
-        active = [
-            {"key": key, "label": labels.get(key, key), "value": value}
-            for key, value in ordered
-            if value >= 18
-        ][:4]
-        return {
-            "dominant": dominant_key if dominant_value >= 18 else "",
-            "dominant_label": labels.get(dominant_key, "") if dominant_value >= 18 else "",
-            "dominant_value": dominant_value if dominant_value >= 18 else 0,
-            "secondary": secondary_key if secondary_value >= 18 else "",
-            "secondary_label": labels.get(secondary_key, "") if secondary_value >= 18 else "",
-            "secondary_value": secondary_value if secondary_value >= 18 else 0,
-            "blend": blend_key,
-            "blend_label": blend_label,
-            "active": active,
-            "updated_ts": int(now or _now_ts()),
-        }
-
-    def _format_plutchik_emotion_hint(self, state: dict[str, Any]) -> str:
-        emotions = self._decay_plutchik_emotions(state)
-        profile = self._plutchik_profile_from_basic(emotions)
-        blend = str(profile.get("blend") or "")
-        dominant = str(profile.get("dominant") or "")
-        if blend == "love":
-            return "她现在更容易被亲近感带软；可以自然靠近一点,但别突然过度黏。"
-        if blend == "optimism":
-            return "她现在有一点期待感；语气可以轻快些,适合留一个小期待或轻松收尾。"
-        if blend in {"contempt", "aggressiveness"}:
-            return "她现在有反感或想顶回去的倾向；避免讽刺、争辩和升级,先短答降压。"
-        if blend in {"disapproval", "remorse"}:
-            return "她现在偏失望或难受；回复放慢,承认感受,不要用玩笑盖过去。"
-        if blend in {"submission", "awe"}:
-            return "她现在有点不安、像被压住；语气放稳,不要继续压迫或替用户强决策。"
-        if dominant == "anger":
-            return "她现在火气比较明显；回复避免顶撞,少解释,先让压力降下来。"
-        if dominant == "sadness":
-            return "她现在有点难过；回复温和一点,不要急着活跃气氛。"
-        if dominant == "fear":
-            return "她现在不安感更强；回复要给边界和确定感,少催促。"
-        if dominant == "joy":
-            return "她现在更轻松开心；可以自然一点,但仍保持角色分寸。"
-        return ""
-
-    def _gross_regulation_strategy_labels(self) -> dict[str, str]:
-        return {
-            "situation_selection": "避开高压",
-            "situation_modification": "换低压问法",
-            "attentional_deployment": "转移注意",
-            "cognitive_change": "重新理解",
-            "response_modulation": "短答降压",
-        }
-
-    def _derive_gross_emotion_regulation(
-        self,
-        state: dict[str, Any],
-        *,
-        event: str | None = None,
-        intensity: int | None = None,
-        target: str | None = None,
-        inbound_intent: str | None = None,
-        pressure: int | None = None,
-        mode: str | None = None,
-        mood_score: int | None = None,
-        now: float | None = None,
-    ) -> dict[str, Any]:
-        now = now or _now_ts()
-        labels = self._gross_regulation_strategy_labels()
-        dims = self._decay_izard_emotion_dimensions(state, now=now)
-        emotions = self._decay_plutchik_emotions(state, now=now)
-        event = str(event if event is not None else state.get("last_emotion_event") or "neutral")
-        target = str(target if target is not None else state.get("last_emotion_target") or "none")
-        inbound_intent = str(inbound_intent if inbound_intent is not None else state.get("last_intent") or "chat")
-        mode = str(mode if mode is not None else state.get("mode") or "normal")
-        intensity_value = _safe_int(intensity if intensity is not None else state.get("last_emotion_intensity"), 0, 0, 100)
-        pressure_value = _safe_int(pressure if pressure is not None else state.get("last_pressure"), 0, 0, 5)
-        mood_value = _safe_int(mood_score if mood_score is not None else state.get("mood_score"), 0, -100, 100)
-        pleasantness = _safe_int(dims.get("pleasantness"), 0, -100, 100)
-        tension = _safe_int(dims.get("tension"), 12, 0, 100)
-        arousal = _safe_int(dims.get("arousal"), 20, 0, 100)
-        certainty = _safe_int(dims.get("certainty"), 60, 0, 100)
-        unpleasant = max(0, -pleasantness)
-        uncertainty = max(0, 60 - certainty)
-        anger_like = max(
-            _safe_int(emotions.get("anger"), 0, 0, 100),
-            _safe_int(emotions.get("disgust"), 0, 0, 100),
-        )
-        vulnerable = max(
-            _safe_int(emotions.get("sadness"), 0, 0, 100),
-            _safe_int(emotions.get("fear"), 0, 0, 100),
-        )
-        surprise = _safe_int(emotions.get("surprise"), 0, 0, 100)
-        pressure_load = pressure_value * 14
-        hurt_active = _safe_float(state.get("hurt_until"), 0) > now
-        backoff_active = _safe_float(state.get("backoff_until"), 0) > now
-        candidates: list[dict[str, Any]] = []
-
-        def add_candidate(strategy: str, score: int, reason_text: str) -> None:
-            if strategy not in labels:
-                return
-            score = max(0, min(100, int(score)))
-            if score < 36:
-                return
-            candidates.append({
-                "strategy": strategy,
-                "strategy_label": labels[strategy],
-                "intensity": score,
-                "reason": reason_text,
-            })
-
-        add_candidate(
-            "situation_selection",
-            max(
-                78 if mode in {"refusing", "backoff"} else 0,
-                68 if hurt_active and mode == "hurt" else 0,
-                72 if backoff_active or inbound_intent == "boundary" else 0,
-                unpleasant + pressure_load,
-            ),
-            "边界或受伤余波较强",
-        )
-        add_candidate(
-            "situation_modification",
-            max(
-                54 if pressure_value >= 2 and mode not in {"refusing", "backoff"} else 0,
-                int(tension * 0.72 + max(0, intensity_value - 30) * 0.28),
-                50 if event in {"comfort", "apology"} and mood_value < 0 else 0,
-            ),
-            "话题还能继续但需要降压改法",
-        )
-        add_candidate(
-            "attentional_deployment",
-            max(
-                66 if event in {"comfort_need", "external_negative"} else 0,
-                int(vulnerable * 0.85 + tension * 0.22),
-                52 if inbound_intent in {"help", "comfort"} else 0,
-            ),
-            "更适合把注意力落到眼前小事",
-        )
-        add_candidate(
-            "cognitive_change",
-            max(
-                int(uncertainty * 1.35 + surprise * 0.35),
-                58 if target == "ambiguous" and event != "neutral" else 0,
-                50 if certainty <= 36 and tension >= 38 else 0,
-            ),
-            "理解仍有不确定性",
-        )
-        add_candidate(
-            "response_modulation",
-            max(
-                int(arousal * 0.76 + tension * 0.34),
-                anger_like + int(pressure_load * 0.45),
-                70 if mode in {"hurt", "refusing"} else 0,
-            ),
-            "外显反应需要先收住",
-        )
-        candidates.sort(key=lambda item: _safe_int(item.get("intensity"), 0, 0, 100), reverse=True)
-        if not candidates:
-            regulation = {
-                "strategy": "none",
-                "strategy_label": "无需额外调节",
-                "reason": "",
-                "intensity": 0,
-                "strategy_stack": [],
-                "updated_ts": int(now),
-            }
-            state["emotion_regulation"] = regulation
-            return regulation
-        primary = dict(candidates[0])
-        stack = candidates[:3]
-        regulation = {
-            "strategy": primary.get("strategy") or "",
-            "strategy_label": primary.get("strategy_label") or "",
-            "reason": primary.get("reason") or "",
-            "intensity": _safe_int(primary.get("intensity"), 0, 0, 100),
-            "strategy_stack": stack,
-            "updated_ts": int(now),
-        }
-        state["emotion_regulation"] = regulation
-        return regulation
-
-    def _format_gross_emotion_regulation_hint(self, state: dict[str, Any]) -> str:
-        regulation = state.get("emotion_regulation")
-        now = _now_ts()
-        if not isinstance(regulation, dict) or now - _safe_float(regulation.get("updated_ts"), 0) > 900:
-            regulation = self._derive_gross_emotion_regulation(state, now=now)
-        strategy = str(regulation.get("strategy") or "")
-        intensity = _safe_int(regulation.get("intensity"), 0, 0, 100)
-        if not strategy or strategy == "none" or intensity < 42:
-            return ""
-        if strategy == "situation_selection":
-            return "这轮更适合先避开高压点；不要继续追着刺痛处聊,必要时轻轻退开。"
-        if strategy == "situation_modification":
-            return "话题可以继续,但要换成低压问法；短句、少追问,给用户容易接的台阶。"
-        if strategy == "attentional_deployment":
-            return "更适合把注意力带回眼前小事；先接住情绪,再给一个具体、可做的小落点。"
-        if strategy == "cognitive_change":
-            return "先给对方留解释空间；少做定性判断,用试探语气,不要把猜测说死。"
-        if strategy == "response_modulation":
-            return "先控制外显反应；短一点、慢一点、少解释,避免顶回去或连续补充。"
-        return ""
 
     def _relationship_approach_hint(self, user: dict[str, Any]) -> str:
-        profile = self._relationship_profile(user)
-        level = str(profile.get("level") or "熟悉")
-        preference = str(profile.get("preference") or "普通")
-        hints: list[str] = []
-        if level == "亲近":
-            hints.append("默认像已经很熟了,可以少一点寒暄,更容易半句起手、接旧话头,或者轻轻嘴硬一下。")
-        elif level == "熟悉":
-            hints.append("默认像已经聊顺了,可以直接从眼前的小事切进去,不用每次都铺垫。")
-        else:
-            hints.append("默认先轻一点,靠近时别把关心说得太满。")
-        if preference == "温柔":
-            hints.append("靠近方式偏温吞和收着一点。")
-        elif preference == "活泼":
-            hints.append("靠近方式可以轻快一点,偶尔带一点玩笑感。")
-        elif preference == "工作":
-            hints.append("靠近方式更克制,优先从具体事情切进去。")
-        emotion_hint = self._format_emotion_residue_hint(user)
-        if emotion_hint:
-            hints.append(emotion_hint)
-        rel_state = user.get("relationship_state")
-        if isinstance(rel_state, dict):
-            mode = str(rel_state.get("mode") or "")
-            relation_enabled = bool(getattr(self, "enable_relationship_state_machine", True))
-            if relation_enabled and mode == "backoff" and _safe_float(rel_state.get("backoff_until"), 0) > _now_ts():
-                hints.append("边界感偏强：短一点、低压、不追问。")
-            elif relation_enabled and mode == "careful":
-                hints.append("相处要放轻：先接住,不追问,不讲大道理。")
-            elif relation_enabled and mode == "warming":
-                hints.append("气氛略近：可以自然一点,别过度黏。")
-        return " ".join(hints).strip()
+        decision = self._build_expression_decision_for_user(user, passive_reengagement=True)
+        return expression_decision_prompt(decision)
 
     def _expression_scope_mode(self, key: str, allowed: set[str], default: str) -> str:
         value = str(getattr(self, key, default) or default).strip().lower()
@@ -1229,10 +759,20 @@ class UserMemoryMixin:
             intent = self._expression_scene_from_text(inbound_text) if inbound_text else "casual"
 
         emotion_gate = "normal"
-        state = owner.get("relationship_state") if isinstance(owner, dict) else {}
-        state_mode = _single_line(state.get("mode"), 24).lower() if isinstance(state, dict) else ""
+        role_getter = getattr(self, "_private_user_role", None)
+        try:
+            role = role_getter(owner, str(owner.get("user_id") or target_id)) if callable(role_getter) and isinstance(owner, dict) else "friend"
+        except Exception:
+            role = str(owner.get("relationship_role") or "friend") if isinstance(owner, dict) else "friend"
+        interaction = current_interaction_projection(
+            owner.get("current_interaction") if isinstance(owner, dict) else None,
+            relationship_role=role,
+            relationship_mode=str(owner.get("relationship_mode") or "normal") if isinstance(owner, dict) else "normal",
+            now=_now_ts(),
+        )
+        interaction_band = _single_line(interaction.get("expression_band"), 24).lower()
         intent_emotion = _single_line(intent_profile.get("emotion"), 24).lower()
-        if state_mode in {"refusing", "hurt", "backoff", "careful"} or intent == "boundary" or intent_emotion == "resistant":
+        if interaction_band in {"avoidant", "hurt"} or intent == "boundary" or intent_emotion == "resistant":
             emotion_gate = "guarded"
         elif intent in {"comfort", "emotion"} or intent_emotion == "low":
             emotion_gate = "low"
@@ -5032,300 +4572,159 @@ Local classifier result:
                 user["last_emotion_judgement_error"] = _single_line(raw, 160) if raw else "empty_or_invalid"
             self._save_data_sync()
 
-    def _decay_relationship_mood_score(self, state: dict[str, Any], *, now: float | None = None) -> int:
-        now = now or _now_ts()
-        score = _safe_int(state.get("mood_score"), 0, -100, 100)
-        last_ts = _safe_float(state.get("mood_updated_ts"), 0)
-        if score == 0 or last_ts <= 0 or now <= last_ts:
-            state["mood_updated_ts"] = now
-            return score
-        hours = max(0.0, (now - last_ts) / 3600)
-        recovery = max(1, _safe_int(getattr(self, "emotional_gate_recovery_per_hour", 24), 24, 1, 60))
-        delta = int(hours * recovery)
-        if delta <= 0:
-            return score
-        if score < 0:
-            score = min(0, score + delta)
-        else:
-            score = max(0, score - max(1, delta // 2))
-        state["mood_score"] = score
-        state["mood_updated_ts"] = now
-        return score
-
     def _update_relationship_state_from_intent(self, user: dict[str, Any], intent: dict[str, Any]) -> None:
         if not isinstance(intent, dict):
             return
+        # companion_interaction_expression.v1 settles new events directly into
+        # the single short-term authority.  relationship_state/mood_score and
+        # the old Izard/Plutchik/Gross projections remain read-only legacy data.
         emotion_enabled = bool(getattr(self, "enable_emotion_simulation", True))
         relation_enabled = bool(getattr(self, "enable_relationship_state_machine", True))
         if not (emotion_enabled or relation_enabled):
             return
-        state = user.setdefault("relationship_state", {})
-        if not isinstance(state, dict):
-            state = {}
-            user["relationship_state"] = state
         now = _now_ts()
-        previous_mode = str(state.get("mode") or "normal")
-        # Old versions did not mark whether a backoff came from a durable boundary.
-        # Clear those legacy one-shot states on the next interaction.
-        if previous_mode == "backoff" and not bool(state.get("backoff_is_durable")):
-            state["backoff_until"] = 0
-            previous_mode = "normal"
-        current = previous_mode
-        mood_score = self._decay_relationship_mood_score(state, now=now) if emotion_enabled else 0
-        inbound_intent = str(intent.get("intent") or "chat")
-        pressure = _safe_int(intent.get("pressure"), 0, 0, 5)
-        emotion_event = str(intent.get("emotion_event") or "neutral")
+        role_getter = getattr(self, "_private_user_role", None)
+        try:
+            role = role_getter(user, str(user.get("user_id") or "")) if callable(role_getter) else str(user.get("relationship_role") or "friend")
+        except Exception:
+            role = str(user.get("relationship_role") or "friend")
+        relationship_mode = str(user.get("relationship_mode") or "normal")
+        existing = current_interaction_projection(
+            user.get("current_interaction"),
+            relationship_role=role,
+            relationship_mode=relationship_mode,
+            now=now,
+        )
+        inbound_intent = str(intent.get("intent") or "chat").strip().lower()
+        intent_confidence = _safe_float(intent.get("confidence"), 0.5, 0.0)
+        emotion_event = str(intent.get("emotion_event") or "neutral").strip().lower()
+        emotion_confidence = _safe_float(intent.get("emotion_confidence"), intent_confidence, 0.0)
         intensity = _safe_int(intent.get("emotion_intensity"), 0, 0, 100)
-        intent_confidence = _safe_float(intent.get("confidence"), 0.5)
-        emotion_confidence = _safe_float(intent.get("emotion_confidence"), intent_confidence)
-        boundary_durable = bool(intent.get("boundary_durable"))
-        if emotion_event != "neutral" and emotion_confidence < 0.65:
-            emotion_event = "neutral"
-            intensity = 0
-        reason = _single_line(intent.get("emotion_reason"), 80)
-        target = _single_line(intent.get("emotion_target"), 24) or "none"
-        rule = _single_line(intent.get("emotion_rule"), 40)
+        target = _single_line(intent.get("emotion_target"), 24).lower() or "none"
+        pressure = _safe_int(intent.get("pressure"), 0, 0, 5)
         hurt_threshold = _safe_int(getattr(self, "emotional_gate_hurt_threshold", 70), 70, 10, 100)
-        refuse_threshold = _safe_int(getattr(self, "emotional_gate_refuse_threshold", 90), 90, 20, 100)
-        if refuse_threshold <= hurt_threshold:
-            refuse_threshold = min(100, hurt_threshold + 5)
-        min_until = _safe_float(state.get("emotion_min_until"), 0)
-        if emotion_enabled and emotion_event == "hurt" and target == "bot" and intensity >= hurt_threshold:
-            over_threshold = max(0, intensity - hurt_threshold)
-            penalty = max(8, 12 + int(over_threshold * 0.65))
-            if target == "ambiguous":
-                penalty = max(6, int(penalty * 0.75))
-            if emotion_confidence < 0.82:
-                penalty = max(5, int(penalty * 0.8))
-            mood_score = max(-100, mood_score - penalty)
-            hurt_minutes = min(
-                _safe_int(getattr(self, "emotional_gate_max_hurt_minutes", 90), 90, 10, 720),
-                max(10, int(intensity * 1.0)),
-            )
-            state["hurt_until"] = now + hurt_minutes * 60
-            min_minutes = 15 if abs(mood_score) >= refuse_threshold else 8
-            state["emotion_min_until"] = max(min_until, now + min(min_minutes, hurt_minutes) * 60)
-            state["silence_turns"] = max(
-                _safe_int(state.get("silence_turns"), 0, 0, 5),
-                2 if abs(mood_score) >= refuse_threshold else 1,
-            )
-            state["last_hurt_reason"] = reason or "用户表达伤害性内容"
-            state["last_hurt_text"] = _single_line(intent.get("text"), 160)
-            current = "refusing" if abs(mood_score) >= refuse_threshold else "hurt"
-        elif emotion_enabled and emotion_event in {"apology", "comfort", "praise"}:
-            if emotion_event == "apology":
-                recover_ratio = 0.9
-                min_recover = 18
-            elif emotion_event == "comfort":
-                recover_ratio = 0.55
-                min_recover = 8
-            else:
-                recover_ratio = 0.2
-                min_recover = 2
-            mood_score = min(100, mood_score + max(min_recover, int(intensity * recover_ratio)))
-            silence_step = 2 if emotion_event == "apology" else (1 if emotion_event == "comfort" else 0)
-            state["silence_turns"] = max(0, _safe_int(state.get("silence_turns"), 0, 0, 5) - silence_step)
-            repair_cleared = False
-            if emotion_event in {"apology", "comfort"} and mood_score > -hurt_threshold:
-                state["hurt_until"] = 0
-                state["emotion_min_until"] = 0
-                repair_cleared = True
-            elif emotion_event == "praise" and mood_score >= 0:
-                state["hurt_until"] = 0
-                state["emotion_min_until"] = 0
-                repair_cleared = True
-            if mood_score >= 45 and inbound_intent in {"intimacy", "play"}:
-                current = "attached"
-            elif mood_score < -20 and not repair_cleared:
-                current = "hurt"
-            else:
-                current = "warming" if inbound_intent in {"intimacy", "play"} else "normal"
-        elif emotion_enabled and emotion_event == "comfort_need":
-            current = "careful"
-            state["last_care_reason"] = reason
-        elif emotion_enabled and emotion_event == "external_negative":
-            current = "careful"
-            state["last_external_negative_reason"] = reason
-        elif (
-            emotion_enabled
-            and previous_mode in {"hurt", "refusing"}
-            and _safe_float(state.get("emotion_min_until"), 0) > now
-            and _safe_float(state.get("hurt_until"), 0) > now
-            and mood_score < 0
-        ):
-            current = "refusing" if previous_mode == "refusing" or abs(mood_score) >= refuse_threshold else "hurt"
-        elif relation_enabled and inbound_intent == "boundary" and boundary_durable and intent_confidence >= 0.82:
-            current = "backoff"
-            state["backoff_until"] = now + 6 * 3600
-            state["backoff_is_durable"] = True
-            state["last_backoff_reason"] = reason or "用户表达边界或不想继续当前互动"
-            state["last_backoff_text"] = _single_line(intent.get("text"), 160)
+        avoidant_threshold = _safe_int(getattr(self, "emotional_gate_refuse_threshold", 90), 90, 20, 100)
+        if avoidant_threshold <= hurt_threshold:
+            avoidant_threshold = min(100, hurt_threshold + 5)
+        recovery_per_hour = _safe_int(getattr(self, "emotional_gate_recovery_per_hour", 24), 24, 1, 60)
+        max_hurt_minutes = _safe_int(getattr(self, "emotional_gate_max_hurt_minutes", 90), 90, 10, 720)
+        boundary_durable = bool(intent.get("boundary_durable"))
+        contact = user.get("contact_preference")
+        contact_state = dict(contact) if isinstance(contact, dict) else {}
+        contact_active = bool(
+            contact_state.get("active")
+            or contact_state.get("no_contact")
+            or contact_state.get("backoff")
+            or str(contact or "").strip().lower() in {"no_contact", "backoff", "avoid", "stop"}
+        )
+        boundary_event = relation_enabled and inbound_intent == "boundary" and boundary_durable and intent_confidence >= 0.82
+        explicit_recovery = (
+            (relation_enabled and inbound_intent in {"intimacy", "play"} and intent_confidence >= 0.68)
+            or (emotion_enabled and emotion_event in {"apology", "comfort", "praise"} and emotion_confidence >= 0.65)
+        )
+        if boundary_event:
+            contact_active = True
+            user["contact_preference"] = {
+                "mode": "no_contact",
+                "active": True,
+                "no_contact": True,
+                "source": "automatic",
+                "reason_code": "explicit_user_boundary",
+                "updated_at": now,
+            }
+        elif contact_active and explicit_recovery:
+            contact_active = False
+            user["contact_preference"] = {
+                "mode": "normal",
+                "active": False,
+                "no_contact": False,
+                "source": "automatic",
+                "reason_code": "explicit_user_reengagement",
+                "updated_at": now,
+            }
+
+        if existing.get("manual_override") and (not existing.get("expires_at") or _safe_float(existing.get("expires_at"), 0) > now):
+            user["current_interaction"] = existing
+            return
+
+        band = "relaxed"
+        expires_at = 0.0
+        reason_code = "interaction_neutral"
+        if contact_active:
+            band = "avoidant"
+            reason_code = "contact_boundary_active"
+        elif emotion_enabled and emotion_event == "hurt" and target in {"bot", "ambiguous"} and emotion_confidence >= 0.65 and intensity >= hurt_threshold:
+            band = "avoidant" if intensity >= avoidant_threshold else "hurt"
+            recovery_load = recovery_per_hour + max(0, intensity - hurt_threshold)
+            recovery_minutes = max(10, (recovery_load * 60 + recovery_per_hour - 1) // recovery_per_hour)
+            expires_at = now + min(max_hurt_minutes, recovery_minutes) * 60
+            reason_code = "severe_hurt_event" if band == "avoidant" else "hurt_event"
+        elif relation_enabled and inbound_intent == "play" and intent_confidence >= 0.68:
+            band = "lively"
+            expires_at = now + 6 * 3600
+            reason_code = "playful_interaction"
+        elif relation_enabled and inbound_intent == "intimacy" and intent_confidence >= 0.68:
+            band = "close" if role == "owner" and relationship_mode == "owner_exclusive" else "warm"
+            expires_at = now + 6 * 3600
+            reason_code = "intimate_interaction"
+        elif emotion_enabled and emotion_event in {"apology", "comfort", "praise", "comfort_need", "external_negative"} and emotion_confidence >= 0.65:
+            band = "lively" if emotion_event == "praise" else "warm"
+            expires_at = now + (6 * 3600 if emotion_event in {"praise", "comfort"} else 4 * 3600)
+            reason_code = f"emotion_{emotion_event}"
         elif relation_enabled and pressure >= 2 and intent_confidence >= 0.65:
-            current = "careful"
-        elif relation_enabled and inbound_intent in {"intimacy", "play"} and intent_confidence >= 0.68:
-            current = "attached" if emotion_enabled and mood_score >= 45 else "warming"
-        elif emotion_enabled and _safe_float(state.get("hurt_until"), 0) > now and mood_score <= -hurt_threshold:
-            current = "refusing" if abs(mood_score) >= refuse_threshold else "hurt"
+            band = "relaxed"
+            expires_at = now + 2 * 3600
+            reason_code = "interaction_pressure"
         elif (
-            relation_enabled
-            and previous_mode == "backoff"
-            and _safe_float(state.get("backoff_until"), 0) > now
+            existing.get("source") == "automatic"
+            and _safe_float(existing.get("expires_at"), 0) > now
+            and str(existing.get("expression_band") or "relaxed") != "relaxed"
         ):
-            current = "backoff"
-        else:
-            current = "normal"
-        if current != "backoff":
-            state["backoff_is_durable"] = False
-        if current not in {"hurt", "refusing"} and _safe_int(state.get("silence_turns"), 0, 0, 5) > 0:
-            state["silence_turns"] = max(0, _safe_int(state.get("silence_turns"), 0, 0, 5) - 1)
-        emotion_dimensions = (
-            self._update_izard_emotion_dimensions(
-                state,
-                event=emotion_event,
-                intensity=intensity,
-                target=target,
-                confidence=emotion_confidence,
-                inbound_intent=inbound_intent,
-                pressure=pressure,
-                mode=current,
-                now=now,
-            )
-            if emotion_enabled
-            else {}
+            user["current_interaction"] = existing
+            return
+
+        user["current_interaction"] = current_interaction_projection(
+            {
+                "expression_band": band,
+                "source": "automatic",
+                "reason": reason_code,
+                "updated_at": now,
+                "expires_at": expires_at,
+                "manual_override": False,
+            },
+            relationship_role=role,
+            relationship_mode=relationship_mode,
+            now=now,
         )
-        plutchik_profile = (
-            self._update_plutchik_emotions(
-                state,
-                event=emotion_event,
-                intensity=intensity,
-                target=target,
-                inbound_intent=inbound_intent,
-                pressure=pressure,
-                mode=current,
-                now=now,
-            )
-            if emotion_enabled
-            else {}
+        logger.info(
+            "[PrivateCompanion] 互动状态已统一结算: band=%s reason=%s expires=%s",
+            band,
+            reason_code,
+            int(expires_at) if expires_at else 0,
         )
-        emotion_regulation = (
-            self._derive_gross_emotion_regulation(
-                state,
-                event=emotion_event,
-                intensity=intensity,
-                target=target,
-                inbound_intent=inbound_intent,
-                pressure=pressure,
-                mode=current,
-                mood_score=mood_score,
-                now=now,
-            )
-            if emotion_enabled
-            else {}
-        )
-        state["mode"] = current
-        state["mood_score"] = mood_score
-        state["mood_updated_ts"] = now
-        state["last_intent"] = inbound_intent
-        state["last_pressure"] = pressure
-        state["last_emotion"] = str(intent.get("emotion") or "neutral")
-        state["last_emotion_event"] = emotion_event
-        state["last_emotion_intensity"] = intensity
-        state["last_emotion_reason"] = reason
-        state["last_emotion_target"] = target
-        state["last_emotion_rule"] = rule
-        state["last_intent_confidence"] = round(float(intent_confidence), 2)
-        state["last_emotion_confidence"] = round(float(emotion_confidence), 2)
-        state["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-        if emotion_event != "neutral" or current in {"hurt", "refusing", "attached"}:
-            logger.info(
-                "[PrivateCompanion] 情绪余波判定: event=%s target=%s rule=%s intensity=%s score=%s mode=%s->%s silence=%s reason=%s text=%s",
-                emotion_event,
-                target,
-                rule or "-",
-                intensity,
-                mood_score,
-                previous_mode,
-                current,
-                _safe_int(state.get("silence_turns"), 0, 0, 5),
-                reason or "-",
-                _single_line(intent.get("text"), 120),
-            )
-        if emotion_event != "neutral" and emotion_dimensions:
-            logger.debug(
-                "[PrivateCompanion] 情绪四维: pleasantness=%s tension=%s arousal=%s certainty=%s",
-                emotion_dimensions.get("pleasantness"),
-                emotion_dimensions.get("tension"),
-                emotion_dimensions.get("arousal"),
-                emotion_dimensions.get("certainty"),
-            )
-        if emotion_event != "neutral" and plutchik_profile:
-            logger.debug(
-                "[PrivateCompanion] 基本/复合情绪: dominant=%s(%s) blend=%s",
-                plutchik_profile.get("dominant_label") or "-",
-                plutchik_profile.get("dominant_value") or 0,
-                plutchik_profile.get("blend_label") or "-",
-            )
-        if emotion_event != "neutral" and emotion_regulation:
-            logger.debug(
-                "[PrivateCompanion] 情绪调节策略: strategy=%s intensity=%s reason=%s",
-                emotion_regulation.get("strategy_label") or emotion_regulation.get("strategy") or "-",
-                emotion_regulation.get("intensity") or 0,
-                emotion_regulation.get("reason") or "-",
-            )
-        vent_threshold = _safe_int(getattr(self, "qzone_emotional_vent_threshold", 90), 90, 40, 100)
         if (
-            current == "refusing"
-            and previous_mode != "refusing"
-            and abs(mood_score) >= vent_threshold
-            and target in {"bot", "ambiguous"}
+            band in {"avoidant", "hurt"}
+            and role == "owner"
+            and intensity >= _safe_int(getattr(self, "qzone_emotional_vent_threshold", 90), 90, 40, 100)
         ):
-            role_getter = getattr(self, "_private_user_role", None)
-            try:
-                role = role_getter(user, str(user.get("user_id") or "")) if callable(role_getter) else ""
-            except Exception:
-                role = ""
-            if role != "owner":
-                logger.info(
-                    "[PrivateCompanion] 公开心情动态跳过: user_role=%s score=%s",
-                    role or "friend",
-                    abs(mood_score),
-                )
-                return
             vent = getattr(self, "_maybe_publish_qzone_emotional_vent", None)
             if callable(vent):
                 operation = vent(
                     user_snapshot=deepcopy(user),
-                    relationship_state=deepcopy(state),
+                    interaction_state=deepcopy(user.get("current_interaction")),
                     intent=deepcopy(intent),
                 )
                 try:
                     creator = getattr(self, "_create_lifecycle_background_task", None)
-                    task = (
-                        creator(operation, label="qzone_emotional_vent")
-                        if callable(creator)
-                        else asyncio.create_task(operation, name="private-companion-qzone-emotional-vent")
-                    )
+                    task = creator(operation, label="current_interaction_emotional_vent") if callable(creator) else asyncio.create_task(operation, name="private-companion-current-interaction-vent")
                     if task is None:
                         raise RuntimeError("background task unavailable")
-                    if not callable(creator):
-                        def consume(done_task: asyncio.Task) -> None:
-                            try:
-                                done_task.result()
-                            except asyncio.CancelledError:
-                                pass
-                            except Exception as exc:
-                                logger.warning(
-                                    "[PrivateCompanion] QQ 空间情绪动态后台任务失败: %s",
-                                    _single_line(exc, 160),
-                                )
-
-                        task.add_done_callback(consume)
                 except Exception as exc:
                     close = getattr(operation, "close", None)
                     if callable(close):
                         close()
-                    logger.debug("[PrivateCompanion] 公开心情动态任务创建失败: %s", _single_line(exc, 120))
-
+                    logger.debug("[PrivateCompanion] 统一互动状态心情动态任务创建失败: %s", _single_line(exc, 120))
+        return
     def _remember_passive_reply_topic(self, user: dict[str, Any], text: str, inbound_text: str = "") -> None:
         if not self.enable_passive_topic_suppression:
             return
@@ -6740,25 +6139,104 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
             current["dialogue_episode_running_at"] = 0
             self._save_data_sync()
 
+    def _build_expression_decision_for_user(
+        self,
+        user: dict[str, Any],
+        *,
+        proactive_candidate: dict[str, Any] | None = None,
+        safety_constraints: dict[str, Any] | None = None,
+        passive_reengagement: bool = False,
+        bot_state: dict[str, Any] | None = None,
+        schedule: dict[str, Any] | None = None,
+        message_intent: dict[str, Any] | None = None,
+    ):
+        role_getter = getattr(self, "_private_user_role", None)
+        try:
+            role = role_getter(user, str(user.get("user_id") or "")) if callable(role_getter) else str(user.get("relationship_role") or "friend")
+        except Exception:
+            role = str(user.get("relationship_role") or "friend")
+        relationship_mode = str(user.get("relationship_mode") or "normal")
+        if role == "owner" and relationship_mode == "owner_exclusive":
+            relationship_baseline = {
+                "tone": _single_line(getattr(self, "owner_exclusive_tone", "温暖、亲近、稳定"), 120),
+                "address_level": _single_line(
+                    getattr(self, "owner_exclusive_address_style", "优先使用已确认的专属称呼"),
+                    100,
+                ),
+                "proactive_care_limit": _safe_int(
+                    getattr(self, "owner_exclusive_proactive_limit", 6),
+                    6,
+                    0,
+                    30,
+                ),
+                "soft_behaviors": {
+                    "allow_playful_jokes": True,
+                    "allow_followup": True,
+                    "allow_memory_mention": True,
+                    "allow_daily_care": True,
+                },
+            }
+        else:
+            policy = (
+                getattr(self, "relationship_stage_policy", None)
+                if bool(getattr(self, "enable_custom_relationship_stage_policy", False))
+                else None
+            )
+            stage = relationship_stage_for_score(user.get("relationship_score", 0), policy)["phase"]
+            relationship_baseline = {
+                "tone": stage.get("tone"),
+                "address_level": stage.get("address_level"),
+                "proactive_care_limit": stage.get("proactive_care_limit"),
+                "soft_behaviors": {
+                    "allow_playful_jokes": bool(stage.get("allow_playful_jokes")),
+                    "allow_followup": bool(stage.get("allow_followup")),
+                    "allow_memory_mention": bool(stage.get("allow_memory_mention")),
+                    "allow_daily_care": bool(stage.get("allow_daily_care")),
+                },
+            }
+        interaction = current_interaction_projection(
+            user.get("current_interaction"),
+            relationship_role=role,
+            relationship_mode=relationship_mode,
+            now=_now_ts(),
+        )
+        contact = user.get("contact_preference")
+        boundary = bool(
+            (isinstance(contact, dict) and (contact.get("no_contact") or contact.get("backoff") or contact.get("active")))
+            or str(contact or "").strip().lower() in {"no_contact", "backoff", "avoid", "stop"}
+        )
+        safety = dict(safety_constraints or {})
+        if boundary:
+            safety["contact_boundary"] = True
+            if passive_reengagement:
+                safety["passive_reengagement"] = True
+        manual_override = interaction if interaction.get("manual_override") else None
+        return build_expression_decision(
+            {
+                "relationship_score": user.get("relationship_score", 0),
+                "relationship_role": role,
+                "relationship_mode": relationship_mode,
+                "relationship_baseline": relationship_baseline,
+                "current_interaction": interaction,
+                "administrator_override": manual_override,
+                "bot_state": bot_state or {"energy": user.get("bot_energy", 70)},
+                "schedule": schedule or {},
+                "message_intent": message_intent if isinstance(message_intent, dict) else (user.get("intent_profile") if isinstance(user.get("intent_profile"), dict) else {}),
+                "proactive_candidate": proactive_candidate or {},
+                "safety_constraints": safety,
+            }
+        )
+
     def _format_companion_planner_injection(self, user: dict[str, Any]) -> str:
         if not self.enable_mai_style_integration:
             return ""
-        profile = self._relationship_profile(user)
         sections = ["【私聊互动策略】"]
-        policy = (
-            getattr(self, "relationship_stage_policy", None)
-            if bool(getattr(self, "enable_custom_relationship_stage_policy", False))
-            else None
-        )
-        sections.append(relationship_stage_prompt(user.get("relationship_score", 0), policy))
-        preference = _single_line(profile.get("preference"), 40)
+        sections.append(expression_decision_prompt(self._build_expression_decision_for_user(user, passive_reengagement=True)))
         intent_injection = self._format_intent_relationship_injection(user)
-        if preference and preference != "普通":
-            sections.append(f"相处分寸：{preference}；不催、不突然客气。")
-        elif intent_injection:
+        if intent_injection:
             sections.append("相处分寸：不催、不突然客气。")
         if intent_injection:
-            sections.append("这轮：" + intent_injection)
+            sections.append("当前意图补充：" + intent_injection)
         return "\n\n".join(section for section in sections if section) if len(sections) > 1 else ""
 
     @staticmethod
@@ -6981,7 +6459,7 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
 {self._get_default_persona_prompt()}
 
 【当前关系判断】
-{profile['level']}｜{profile['preference']}｜{profile.get('note') or '暂无'}
+长期关系 {profile['stage_label']}｜当前互动 {profile['interaction_label']}｜{profile.get('note') or '暂无'}
 
 【记忆原文】
 {facts}
@@ -7092,7 +6570,6 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
 
     def _format_intent_relationship_injection(self, user: dict[str, Any]) -> str:
         intent = user.get("intent_profile")
-        state = user.get("relationship_state")
         lines: list[str] = []
         if (
             bool(getattr(self, "enable_intent_emotion_analysis", True))
@@ -7126,20 +6603,6 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
                     intent_hint = style_hint
                 if intent_hint:
                     lines.append(intent_hint)
-        if isinstance(state, dict) and state.get("mode"):
-            emotion_hint = self._format_emotion_residue_hint(user)
-            if emotion_hint:
-                lines.append(emotion_hint)
-            mode = str(state.get("mode") or "normal")
-            relation_enabled = bool(getattr(self, "enable_relationship_state_machine", True))
-            if relation_enabled and mode in {"backoff", "careful", "warming"}:
-                mode_hint = {
-                    "backoff": "边界感偏强：短一点、低压、不追问。",
-                    "careful": "相处要放轻：先接住,不追问,不讲大道理。",
-                    "warming": "气氛略近：可以自然一点,别过度黏。",
-                }.get(mode, "")
-                if mode_hint:
-                    lines.append(mode_hint)
         recent = self._format_recent_passive_topics_hint(user)
         if recent:
             lines.append("刚用过的切口：\n" + recent)
@@ -7356,325 +6819,6 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
                         return True
         return False
 
-    def _fallback_relationship_level(
-        self,
-        score: int,
-        reply_rate: float,
-        inbound_count: int,
-        proactive_count: int,
-    ) -> tuple[str, str]:
-        if proactive_count <= 0:
-            return "熟悉", "普通"
-        if score >= 16 and reply_rate >= 0.35:
-            level = "亲近"
-        elif score >= 3 or inbound_count >= 1 or reply_rate >= 0.2:
-            level = "熟悉"
-        else:
-            level = "陌生"
-        if proactive_count >= 3 and reply_rate < 0.15:
-            preference = "低打扰"
-        elif reply_rate >= 0.5 or score >= 18:
-            preference = "可轻分享"
-        else:
-            preference = "普通"
-        return level, preference
-
-    @staticmethod
-    def _relationship_analysis_reply_rate_band(proactive_count: int, reply_count: int) -> str:
-        if proactive_count <= 0:
-            return "no_sample"
-        reply_rate = reply_count / proactive_count
-        if reply_rate < 0.15:
-            return "low"
-        if reply_rate < 0.35:
-            return "guarded"
-        if reply_rate < 0.5:
-            return "steady"
-        return "warm"
-
-    def _relationship_analysis_metrics(self, user: dict[str, Any]) -> dict[str, Any]:
-        proactive_count = _safe_int(user.get("proactive_sent_count"), 0, 0)
-        reply_count = _safe_int(user.get("reply_count"), 0, 0)
-        inbound_count = _safe_int(user.get("inbound_count"), 0, 0)
-        relationship_score = _safe_int(user.get("relationship_score"), 0)
-        ignored_streak = _safe_int(user.get("ignored_streak"), 0, 0)
-        if ignored_streak >= 4:
-            ignored_band = "high"
-        elif ignored_streak >= 2:
-            ignored_band = "guarded"
-        elif ignored_streak == 1:
-            ignored_band = "single"
-        else:
-            ignored_band = "none"
-        if relationship_score >= 16:
-            score_band = "close"
-        elif relationship_score >= 3 or inbound_count >= 1:
-            score_band = "familiar"
-        else:
-            score_band = "new"
-        return {
-            "inbound_count": inbound_count,
-            "proactive_count": proactive_count,
-            "reply_count": reply_count,
-            "interaction_count": inbound_count + proactive_count,
-            "reply_rate_band": self._relationship_analysis_reply_rate_band(proactive_count, reply_count),
-            "relationship_score_band": score_band,
-            "ignored_streak_band": ignored_band,
-            "last_user_message_at": _safe_float(user.get("last_user_message_at"), 0),
-        }
-
-    @staticmethod
-    def _relationship_analysis_signal(user: dict[str, Any]) -> str:
-        intent = user.get("intent_profile")
-        if not isinstance(intent, dict):
-            return ""
-        if not bool(intent.get("boundary_durable")):
-            return ""
-        if _safe_float(intent.get("confidence"), 0) < 0.82:
-            return ""
-        seed = "|".join(
-            (
-                str(_safe_float(user.get("last_user_message_at"), 0)),
-                _single_line(user.get("last_user_message"), 240),
-                _single_line(intent.get("source"), 40),
-            )
-        )
-        return f"boundary:{hashlib.sha1(seed.encode('utf-8')).hexdigest()[:16]}"
-
-    def _relationship_analysis_refresh_reason(
-        self,
-        user: dict[str, Any],
-        *,
-        now: float,
-        force: bool = False,
-    ) -> str:
-        if force:
-            return "forced"
-        profile = user.get("persona_relationship")
-        if not isinstance(profile, dict) or not profile.get("level"):
-            return "initial"
-        if now < _safe_float(user.get("relationship_retry_after"), 0):
-            return ""
-        previous_metrics = profile.get("source_metrics")
-        analyzed_at = _safe_float(profile.get("analyzed_at_ts"), 0)
-        if not isinstance(previous_metrics, dict) or analyzed_at <= 0:
-            return "legacy_profile"
-
-        current_signal = self._relationship_analysis_signal(user)
-        if current_signal and current_signal != str(profile.get("source_signal") or ""):
-            return "durable_boundary"
-
-        metrics = self._relationship_analysis_metrics(user)
-        age = max(0.0, now - analyzed_at)
-        min_interval = max(
-            10.0,
-            _safe_float(getattr(self, "relationship_analysis_min_interval_minutes", 45), 45),
-        ) * 60
-        if (
-            metrics["ignored_streak_band"] in {"guarded", "high"}
-            and metrics["ignored_streak_band"] != str(previous_metrics.get("ignored_streak_band") or "")
-            and age >= min(min_interval, 15 * 60)
-        ):
-            return "ignored_streak_changed"
-        if (
-            metrics["relationship_score_band"] != str(previous_metrics.get("relationship_score_band") or "")
-            and age >= min_interval
-        ):
-            return "relationship_stage_changed"
-        if (
-            metrics["proactive_count"] >= 3
-            and metrics["reply_rate_band"] != str(previous_metrics.get("reply_rate_band") or "")
-            and age >= min_interval
-        ):
-            return "reply_rate_changed"
-
-        interaction_delta = max(
-            0,
-            _safe_int(metrics.get("interaction_count"), 0)
-            - _safe_int(previous_metrics.get("interaction_count"), 0),
-        )
-        message_batch = max(
-            4,
-            _safe_int(getattr(self, "relationship_analysis_interaction_batch", 8), 8, 1),
-        )
-        if interaction_delta >= message_batch and age >= min_interval:
-            return "interaction_batch"
-        max_stale = max(
-            min_interval * 2,
-            _safe_float(getattr(self, "relationship_analysis_max_stale_hours", 8), 8) * 3600,
-        )
-        if interaction_delta > 0 and age >= max_stale:
-            return "stale_with_new_interaction"
-        return ""
-
-    async def _refresh_persona_relationship(
-        self,
-        user_id: str,
-        user: dict[str, Any],
-        *,
-        trigger: str = "interaction",
-        force: bool = False,
-    ) -> bool:
-        if not bool(getattr(self, "enable_relationship_analysis", True)):
-            return False
-        now = _now_ts()
-        async with self._data_lock:
-            analysis_user = dict(self._get_user(user_id))
-        refresh_reason = self._relationship_analysis_refresh_reason(analysis_user, now=now, force=force)
-        if not refresh_reason:
-            return False
-        acquired = await self._try_acquire_user_background_task(
-            user_id,
-            "relationship",
-            now,
-            refresh_key="last_relationship_refresh_at",
-            refresh_seconds=0,
-        )
-        if not acquired:
-            return False
-        async with self._data_lock:
-            analysis_user = dict(self._get_user(user_id))
-
-        try:
-            persona = await self._refresh_default_persona_prompt(str(analysis_user.get("umo") or user_id))
-            previous_profile = analysis_user.get("persona_relationship")
-            if not isinstance(previous_profile, dict):
-                previous_profile = {}
-            persona_signature = hashlib.sha1(str(persona or "").encode("utf-8")).hexdigest()[:16]
-            persona_context = str(persona or "").strip()
-            proactive_count = _safe_int(analysis_user.get("proactive_sent_count"), 0)
-            reply_count = _safe_int(analysis_user.get("reply_count"), 0)
-            inbound_count = _safe_int(analysis_user.get("inbound_count"), 0)
-            reply_rate_available = proactive_count > 0
-            reply_rate = reply_count / proactive_count if reply_rate_available else 0.0
-            reply_rate_text = f"{reply_rate:.0%}" if reply_rate_available else "暂无样本"
-            previous_summary = (
-                f"{_single_line(previous_profile.get('level'), 12) or '暂无'}｜"
-                f"{_single_line(previous_profile.get('preference'), 16) or '普通'}｜"
-                f"{_safe_int(previous_profile.get('score'), 0, 0, 100)}分｜"
-                f"{_single_line(previous_profile.get('note'), 80) or '暂无说明'}"
-            )
-            prompt = f"""
-请复核 AstrBot 人格与该用户之间的亲近程度和打扰边界。这是阶段性复核，不是对最近单句做情绪化反应。
-
-判断原则：
-- 以上次判断为基线；只有累计互动、回复习惯或明确且持续的边界发生可靠变化时才调整。
-- 普通闲聊、一次性情绪、玩笑和单句撒娇不应让关系等级突然升降。
-- 明确的长期边界优先；样本少时不要把“暂无回复率”理解为冷淡，优先尊重人格中的既有关系设定。
-- 最近消息只用于理解变化，不要仅凭这一句话重写长期关系。
-
-【本轮刷新原因】
-{refresh_reason}（触发来源：{_single_line(trigger, 24) or 'interaction'}）
-
-【上次关系判断】
-{previous_summary}
-
-【AstrBot 人格相关设定】
-{persona_context}
-
-【当前互动数据】
-用户 ID：{user_id}
-用户主动私聊次数：{inbound_count}
-Bot 主动消息次数：{proactive_count}
-Bot 主动后用户回复次数：{reply_count}
-主动后回复率：{reply_rate_text}
-连续未回复次数：{_safe_int(analysis_user.get('ignored_streak'), 0)}
-最近用户消息：{_single_line(analysis_user.get('last_user_message'), 120) or '（暂无）'}
-
-只输出紧凑 JSON，不解释过程：
-{{
-  "level": "陌生/熟悉/亲近 之一",
-  "preference": "低打扰/普通/可轻分享 之一",
-  "score": 0到100的整数,
-  "note": "不超过40字的一句话理由"
-}}
-""".strip()
-            raw_text = await self._llm_call(
-                prompt,
-                max_tokens=180,
-                provider_id=self._task_provider(self.relationship_analysis_provider_id, self.mai_style_provider_id),
-                task="relationship",
-            )
-            payload = self._extract_json_payload(raw_text or "")
-            if not isinstance(payload, dict):
-                await self._mark_user_background_retry(user_id, "relationship", now, "invalid_json")
-                return False
-            level = str(payload.get("level") or "").strip()
-            preference = str(payload.get("preference") or "").strip()
-            if level not in {"陌生", "熟悉", "亲近"}:
-                await self._mark_user_background_retry(user_id, "relationship", now, "invalid_level")
-                return False
-            if preference not in {"低打扰", "普通", "可轻分享"}:
-                preference = str(previous_profile.get("preference") or "普通")
-                if preference not in {"低打扰", "普通", "可轻分享"}:
-                    preference = "普通"
-            source_metrics = self._relationship_analysis_metrics(analysis_user)
-            source_signal = self._relationship_analysis_signal(analysis_user)
-            profile = {
-                "level": level,
-                "preference": preference,
-                "score": _safe_int(
-                    payload.get("score"),
-                    _safe_int(previous_profile.get("score"), 0, 0, 100),
-                    0,
-                    100,
-                ),
-                "note": _single_line(payload.get("note"), 80),
-                "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                "analyzed_at_ts": now,
-                "analysis_reason": refresh_reason,
-                "persona_signature": persona_signature,
-                "source_metrics": source_metrics,
-                "source_signal": source_signal,
-            }
-            followup_user: dict[str, Any] | None = None
-            async with self._data_lock:
-                current = self._get_user(user_id)
-                current["persona_relationship"] = profile
-                current["last_relationship_refresh_at"] = now
-                current["relationship_retry_after"] = 0
-                current["relationship_last_error"] = ""
-                current["relationship_running_at"] = 0
-                latest_signal = self._relationship_analysis_signal(current)
-                if latest_signal and latest_signal != source_signal:
-                    followup_user = dict(current)
-                self._save_data_sync()
-            logger.info(
-                "[PrivateCompanion] 关系分析已按互动变化刷新: user=%s reason=%s trigger=%s level=%s preference=%s",
-                user_id,
-                refresh_reason,
-                _single_line(trigger, 24) or "interaction",
-                level,
-                preference,
-            )
-            if followup_user is not None:
-                operation = self._refresh_persona_relationship(
-                    user_id,
-                    followup_user,
-                    trigger="pending_boundary",
-                )
-                creator = getattr(self, "_create_lifecycle_background_task", None)
-                try:
-                    task = (
-                        creator(operation, label="persona_relationship_followup")
-                        if callable(creator)
-                        else asyncio.create_task(operation, name="private-companion-persona-relationship-followup")
-                    )
-                    if task is None:
-                        raise RuntimeError("background task unavailable")
-                except Exception as exc:
-                    close = getattr(operation, "close", None)
-                    if callable(close):
-                        close()
-                    logger.warning(
-                        "[PrivateCompanion] relationship follow-up task failed to start: %s",
-                        _single_line(exc, 160),
-                    )
-            return True
-        except Exception as exc:
-            await self._mark_user_background_retry(user_id, "relationship", now, exc)
-            return False
-
     def _format_relationship_summary(self, user: dict[str, Any]) -> str:
         profile = self._relationship_profile(user)
         policy = (
@@ -7684,8 +6828,7 @@ Bot 主动后用户回复次数：{reply_count}
         )
         stage = relationship_stage_for_score(user.get("relationship_score", 0), policy)["phase"]
         return (
-            f"亲密度 {stage['label']}｜互动距离 {profile['level']}｜回复率 {profile['reply_rate_label']}｜"
-            f"偏好 {profile['preference']}"
+            f"长期关系 {stage['label']}｜当前互动 {profile['interaction_label']}｜回复率 {profile['reply_rate_label']}"
         )
 
     def _format_action_affinity_summary(self, user: dict[str, Any]) -> str:
@@ -7763,15 +6906,15 @@ Bot 主动后用户回复次数：{reply_count}
         profile = self._relationship_profile(user)
         return (
             "你的陪伴画像：\n"
-            f"关系层级：{profile['level']}\n"
+            f"长期关系：{profile['stage_label']}\n"
+            f"当前互动：{profile['interaction_label']}\n"
             f"回复率：{profile['reply_rate_label']}\n"
             f"互动次数：{profile['inbound_count']}\n"
             f"主动发送：{profile['proactive_count']}\n"
             f"主动后回复：{profile['reply_count']}\n"
             f"各主动方式承接：{self._format_action_affinity_summary(user)}\n"
-            f"打扰偏好：{profile['preference']}\n"
             f"关系分：{profile['score']}\n"
-            f"人格判断：{profile.get('note') or '暂无'}\n"
+            f"表达来源：{profile.get('note') or '暂无'}\n"
             f"陪伴记忆：{_single_line(self._format_companion_memory_for_prompt(user), 180)}\n"
             f"表达节奏学习：{_single_line(self._format_expression_profile_for_prompt(user), 180)}\n"
             f"气氛状态：{_single_line(self._format_intent_relationship_injection(user), 180) or '暂无'}\n"
