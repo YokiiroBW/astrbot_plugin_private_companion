@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>陪伴面板</title>
-  <link rel="stylesheet" href="./app.css?v=20260723-photo-reference-contract-v3" />
+  <link rel="stylesheet" href="./app.css?v=20260802-user-profile-memory-caps-v1" />
   <link rel="stylesheet" href="./css/header-tools.css?v=20260713-font-options" />
   <link rel="stylesheet" href="./css/qzone-mobile.css?v=20260711-qzone-image-preview" />
   <link rel="stylesheet" href="./css/polish.css?v=20260715-learning-nav-merged-v1" />
@@ -466,7 +466,18 @@ QQ空间 = 公开札记
             <h2>用户档案</h2>
             <p class="section-desc">管理关系角色、主动额度、行为习惯、陪伴状态和已整理的对话片段。</p>
           </div>
-          <input id="userFilter" type="search" placeholder="筛选用户 ID / 昵称" />
+          <div class="user-list-controls">
+            <input id="userFilter" type="search" placeholder="筛选用户 ID / 昵称" />
+            <label>排序
+              <select id="userSort">
+                <option value="recent">最近活动</option>
+                <option value="intimacy">亲密度</option>
+                <option value="nickname">昵称</option>
+                <option value="created">建档时间</option>
+              </select>
+            </label>
+            <button id="userSortDirection" type="button" class="secondary" aria-label="切换排序方向">降序 ↓</button>
+          </div>
         </div>
         <form id="addUserForm" class="inline-form manage-form">
           <label>用户 ID <input name="user_id" placeholder="OneBot 填 QQ；官方机器人填 openid" required /></label>
@@ -1591,6 +1602,6 @@ QQ空间 = 公开札记
   <script src="./js/ui/appearance.js?v=20260713-font-options"></script>
   <script src="./js/panels/provider-tree.js?v=20260723-provider-filter-immediate"></script>
   <script src="./js/panels/qzone-panel.js?v=20260711-qzone-preview-context"></script>
-  <script src="./app.js?v=20260724-snowluma-presence"></script>
+  <script src="./app.js?v=20260802-user-profile-memory-caps-v1"></script>
 </body>
 </html>

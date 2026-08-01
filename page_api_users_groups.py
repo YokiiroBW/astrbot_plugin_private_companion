@@ -12,7 +12,12 @@ from quart import request
 
 from .companion_interaction_expression import allowed_expression_bands, current_interaction_projection
 from .helpers import _safe_int
-from .relationship_ledger import normalize_relationship_mode, record_manual_relationship_change
+from .relationship_ledger import (
+    is_owner_exclusive,
+    normalize_relationship_mode,
+    relationship_positive_score_cap,
+    record_manual_relationship_change,
+)
 
 
 class PrivateCompanionPageApiUsersGroupsMixin:
@@ -58,71 +63,81 @@ class PrivateCompanionPageApiUsersGroupsMixin:
         return None
 
     def _observation_user_summary(self, profile_id: str, profile: dict[str, Any]) -> dict[str, Any]:
-        """Build a read-only user-page DTO without manufacturing a private user."""
+        """Build a full relationship DTO for a legacy observation-only record."""
         identity = self._single_line(profile.get("user_id") or profile_id, 40)
         name = self._single_line(profile.get("name"), 60) or identity
         last_seen = profile.get("last_observed_at", profile.get("auto_registered_ts", 0))
         scopes = profile.get("group_observation_scope_ids") if isinstance(profile.get("group_observation_scope_ids"), list) else []
-        return {
+        created_at = profile.get("auto_registered_ts", last_seen)
+        user = {
             "user_id": identity,
-            "display_name": name,
             "nickname": name,
-            "style": "",
-            "is_qq_user": True,
-            "platform_kind": "onebot",
-            "platform_group": "qq",
-            "platform_label": "QQ",
-            "identity_label": "QQ 群聊观察",
-            "stable_platform_identity": True,
-            "source": "group_observation",
-            "profile_source": "group_observation",
-            "profile_source_label": "群聊观察",
-            "profile_kind": "observation",
-            "observation_only": True,
-            "group_observation_only": True,
-            "enabled": bool(profile.get("enabled", True)),
-            "relationship_role": "observer",
-            "relationship_mode": "observation_only",
-            "relationship_mode_label": "observation only",
-            "relationship_role_label": "仅观察对象",
-            "relationship_score": 0,
-            "relationship_ledger": {"items": [], "trend": "steady", "recent_delta": 0},
-            "current_interaction": {
-                "expression_band": "relaxed",
-                "label": "relaxed",
-                "source": "group_observation",
-                "reason": "observation_only",
-                "updated_at": last_seen,
-                "expires_at": 0,
-                "manual_override": False,
-                "allowed_bands": [],
-                "reason_codes": ["observation_only"],
-            },
-            "relationship_stage": "初识",
-            "relationship_state": {"mode": "neutral", "source": "group_observation"},
-            "proactive_contact_enabled": False,
+            "style": self._single_line(getattr(self.plugin, "default_style", "温柔"), 24) or "温柔",
+            "enabled": False,
+            "private_companion_enabled": False,
+            "group_relationship_enabled": True,
             "private_memory_enabled": False,
             "cross_group_memory_enabled": False,
             "p4_eligible": False,
-            "effective_daily_limit": 0,
-            "effective_daily_limit_text": "不主动触达",
-            "last_seen_ts": last_seen,
-            "last_seen": self.plugin._format_timestamp_elapsed(last_seen),
-            "last_sent_ts": 0,
-            "last_sent": "",
-            "observed_group_count": len({self._single_line(item, 80) for item in scopes if self._single_line(item, 80)}),
-            "profile_origin": self._single_line(profile.get("profile_origin"), 40) or "group_observation",
+            "profile_origin": "group_observation",
+            "profile_sources": ["group_observation"],
+            "group_profile_created_at": created_at,
+            "auto_profile_created_at": created_at,
+            "last_group_observed_at": last_seen,
+            "group_observation_scope_ids": list(scopes),
+            "relationship_role": "friend",
+            "relationship_mode": "normal",
+            "relationship_score": 0,
+            "relationship_ledger": [],
+            "current_interaction": {
+                "expression_band": "relaxed",
+                "source": "group_relationship_default",
+                "reason": "legacy_group_observation_projection",
+                "updated_at": last_seen,
+                "expires_at": 0,
+                "manual_override": False,
+            },
+            "proactive_daily_limit": 0,
+            "proactive_boundary_note": "群聊关系档案默认不主动触达",
         }
+        detail = self._user_summary(identity, user)
+        detail.update(
+            {
+                "source": "group_observation",
+                "profile_source": "group_observation",
+                "profile_source_label": "群聊关系档案",
+                "profile_kind": "group_relationship",
+                "group_observation_profile": True,
+                "group_observation_only": True,
+                "legacy_observation_projection": True,
+                "observed_group_count": len({self._single_line(item, 80) for item in scopes if self._single_line(item, 80)}),
+            }
+        )
+        return detail
 
     def _observation_user_detail(self, profile_id: str, profile: dict[str, Any]) -> dict[str, Any]:
         detail = self._observation_user_summary(profile_id, profile)
         member_summary = self._worldbook_member_profile_summary(profile_id, profile)
+        projected_user = {
+            "relationship_role": "friend",
+            "relationship_mode": "normal",
+            "relationship_score": 0,
+            "relationship_ledger": [],
+            "current_interaction": detail.get("current_interaction") or {},
+            "enabled": False,
+            "private_companion_enabled": False,
+            "group_relationship_enabled": True,
+        }
+        relationship_panel = self._relationship_panel(
+            detail.get("user_id") or profile_id,
+            projected_user,
+            relationship_stage=str(detail.get("relationship_stage") or ""),
+            worldbook_member=member_summary,
+        )
         detail.update(
             {
-                "relationship_panel": {
-                    "observation_only": True,
-                    "message": "群聊观察档案不进入私聊亲密度、主动联系或安全权限链路。",
-                },
+                "relationship_panel": relationship_panel,
+                "expression_decision": relationship_panel.get("expression_decision") if isinstance(relationship_panel, dict) else {},
                 "memory": {},
                 "expression_profile": {},
                 "intent_profile": {},
@@ -132,11 +147,11 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                 "recent_reply_topics": [],
                 "last_user_message": "",
                 "last_companion_message": "",
-                "delivery_route": {"available": False, "reason": "observation_only"},
+                "delivery_route": {"available": False, "reason": "private_companion_disabled"},
                 "worldbook_member": member_summary,
-                "p4_runtime": {"available": False, "reason": "observation_only"},
+                "p4_runtime": {"available": False, "reason": "group_relationship_profile"},
                 "formatted": {
-                    "relationship": "仅观察：中性，不进入私聊关系链路",
+                    "relationship": "群聊关系启用；私聊陪伴默认关闭",
                     "action_affinity": "不主动触达",
                     "next_proactive": "不适用",
                 },
@@ -180,7 +195,7 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                 logger.warning("[PrivateCompanionPage] 用户列表接口耗时较高: elapsed=%sms users=%s", elapsed_ms, len(items))
             source_counts = {
                 "private_chat": sum(1 for item in items if item.get("profile_kind") == "private"),
-                "group_observation": sum(1 for item in items if item.get("observation_only")),
+                "group_observation": sum(1 for item in items if item.get("group_observation_profile")),
             }
             platform_counts: dict[str, int] = {}
             for item in items:
@@ -212,7 +227,13 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                 worldbook_member = self._worldbook_member_for_private_user_locked(self.plugin.data, user_id, user if isinstance(user, dict) else {})
             if observation is not None:
                 profile_id, profile = observation
-                return self._ok(self._observation_user_detail(profile_id, deepcopy(profile)))
+                detail = self._observation_user_detail(profile_id, deepcopy(profile))
+                memory_reader = getattr(self.plugin, "_memory_companion_read_user_memory_summary", None)
+                if callable(memory_reader):
+                    detail["memory_summary"] = await memory_reader(user_id, limit=3)
+                else:
+                    detail["memory_summary"] = {"available": False, "state": "unsupported", "reason_code": "summary_reader_unavailable"}
+                return self._ok(detail)
             if not isinstance(user, dict):
                 return self._error("用户不存在")
             detail = self._user_summary(user_id, user)
@@ -224,9 +245,17 @@ class PrivateCompanionPageApiUsersGroupsMixin:
             )
             detail["current_interaction"] = detail["relationship_panel"]["current_interaction"]
             detail["expression_decision"] = detail["relationship_panel"]["expression_decision"]
-            detail["p4_runtime"] = self._p4_page_status_projection()
+            detail["p4_runtime"] = (
+                self._p4_page_status_projection()
+                if bool(detail.get("p4_eligible"))
+                else {"available": False, "reason": "group_relationship_profile"}
+            )
             route_status_getter = getattr(self.plugin, "_private_delivery_route_status", None)
-            delivery_route = route_status_getter(user_id, user) if callable(route_status_getter) else {}
+            delivery_route = (
+                route_status_getter(user_id, user)
+                if callable(route_status_getter) and bool(detail.get("private_companion_enabled"))
+                else {"available": False, "reason": "private_companion_disabled"}
+            )
             detail.update(
                 {
                     "memory": user.get("companion_memory") if isinstance(user.get("companion_memory"), dict) else {},
@@ -248,6 +277,11 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                     },
                 }
             )
+            memory_reader = getattr(self.plugin, "_memory_companion_read_user_memory_summary", None)
+            if callable(memory_reader):
+                detail["memory_summary"] = await memory_reader(user_id, limit=3)
+            else:
+                detail["memory_summary"] = {"available": False, "state": "unsupported", "reason_code": "summary_reader_unavailable"}
             return self._ok(detail)
         except Exception as exc:
             logger.error(f"[PrivateCompanionPage] 获取用户详情失败: {exc}", exc_info=True)
@@ -286,8 +320,23 @@ class PrivateCompanionPageApiUsersGroupsMixin:
             action_message = ""
             async with self.plugin._data_lock:
                 users = self.plugin.data.get("users") if isinstance(self.plugin.data.get("users"), dict) else {}
-                if not isinstance(users.get(user_id), dict) and self._observation_profile_by_user_id_locked(self.plugin.data, user_id):
-                    return self._error("仅观察档案不能通过私聊用户接口修改")
+                if not isinstance(users.get(user_id), dict):
+                    observed = self._observation_profile_by_user_id_locked(self.plugin.data, user_id)
+                    if observed is not None:
+                        _, profile = observed
+                        scopes = profile.get("group_observation_scope_ids") if isinstance(profile.get("group_observation_scope_ids"), list) else []
+                        group_id = next((self._single_line(item, 80) for item in scopes if self._single_line(item, 80)), "legacy-observation")
+                        ensurer = getattr(self.plugin, "_ensure_group_relationship_user_profile", None)
+                        if not callable(ensurer):
+                            return self._error("群聊关系档案处理器不可用")
+                        materialized, _ = ensurer(
+                            group_id=group_id,
+                            sender_id=user_id,
+                            qq_nickname=self._single_line(profile.get("name"), 40),
+                            now=time.time(),
+                        )
+                        if not isinstance(materialized, dict):
+                            return self._error("群聊关系档案创建失败")
                 user = self.plugin._get_user(user_id)
                 expression_voice_needs_refresh = False
                 previous_role = self.plugin._private_user_role(user, user_id)
@@ -317,6 +366,7 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                 if "enabled" in payload:
                     enabled = bool(payload.get("enabled"))
                     user["enabled"] = enabled
+                    user["private_companion_enabled"] = enabled
                     user["manual_enabled"] = enabled
                     user["manual_disabled"] = not enabled
                     user["auto_enabled"] = False
@@ -336,13 +386,21 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                     expression_voice_needs_refresh = expression_voice_needs_refresh or next_mode != previous_mode
                 if relationship_score is not None:
                     previous_score = user.get("relationship_score", 0)
-                    user["relationship_score"] = relationship_score
+                    effective_score = relationship_score
+                    positive_cap_key = getattr(self.plugin, "relationship_positive_stage_cap_key", "deeply_bonded")
+                    if effective_score > 0 and not is_owner_exclusive(user):
+                        effective_score = min(effective_score, relationship_positive_score_cap(positive_cap_key))
+                    user["relationship_score"] = effective_score
                     record_manual_relationship_change(
                         user,
                         previous_score,
-                        relationship_score,
+                        effective_score,
                         now=time.time(),
-                        reason_code="administrator_manual_relationship_adjustment",
+                        reason_code=(
+                            "administrator_manual_relationship_adjustment_stage_capped"
+                            if effective_score != relationship_score
+                            else "administrator_manual_relationship_adjustment"
+                        ),
                     )
                 if requested_interaction_band is not None:
                     changed_at = time.time()
@@ -358,6 +416,8 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                         },
                         relationship_role=role,
                         relationship_mode=next_mode,
+                        relationship_score=user.get("relationship_score"),
+                        normal_interaction_band_cap=getattr(self.plugin, "normal_interaction_band_cap", "warm"),
                         now=changed_at,
                     )
                     expression_voice_needs_refresh = True
@@ -366,6 +426,8 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                         user.get("current_interaction"),
                         relationship_role=role,
                         relationship_mode=next_mode,
+                        relationship_score=user.get("relationship_score"),
+                        normal_interaction_band_cap=getattr(self.plugin, "normal_interaction_band_cap", "warm"),
                         now=time.time(),
                     )
                 if "proactive_daily_limit" in payload:
@@ -411,6 +473,8 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                         None,
                         relationship_role=user.get("relationship_role"),
                         relationship_mode=user.get("relationship_mode"),
+                        relationship_score=user.get("relationship_score"),
+                        normal_interaction_band_cap=getattr(self.plugin, "normal_interaction_band_cap", "warm"),
                     )
                 if payload.get("clear_behavior_habits"):
                     user["behavior_habits"] = {}

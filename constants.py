@@ -377,9 +377,15 @@ _SIMULATION_FALLBACK_EVENTS = [
 # 默认用户模板（无文本，无需修改）
 _DEFAULT_USER_TEMPLATE = {
     "enabled": True,
+    "private_companion_enabled": True,
+    "group_relationship_enabled": False,
+    "private_memory_enabled": True,
+    "cross_group_memory_enabled": False,
     "auto_enabled": False,
     "auto_profile_created": False,
     "auto_profile_created_at": 0,
+    "group_profile_created_at": 0,
+    "last_group_observed_at": 0,
     "profile_origin": "",
     "relationship_role": "",
     "relationship_mode": "normal",

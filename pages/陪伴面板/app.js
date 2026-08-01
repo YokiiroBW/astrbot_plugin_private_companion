@@ -29,6 +29,8 @@ const state = {
   memoEditorId: "",
   selectedUserId: "",
   userPlatformCollapsed: {},
+  userSortKey: "recent",
+  userSortDirection: "desc",
   learningSection: "expressions",
   expressionWorkspaceView: "library",
   selectedExpressionReviewRuleId: "",
@@ -1461,6 +1463,8 @@ const configLabels = {
   default_proactive_enabled: "允许新用户主动关心",
   default_proactive_daily_limit: "新用户每日主动上限",
   relationship_stage_policy: "八阶段策略",
+  relationship_positive_stage_cap_key: "普通用户长期关系上限阶段",
+  normal_interaction_band_cap: "普通用户互动状态上限",
   owner_exclusive_label: "管理员专属关系名称",
   owner_exclusive_tone: "管理员专属基础表达",
   owner_exclusive_address_style: "管理员专属称呼尺度",
@@ -2024,6 +2028,8 @@ const configDescriptions = {
   default_proactive_enabled: "默认关闭。只有自动启用陪伴时才可能允许主动关心。",
   default_proactive_daily_limit: "新用户每天最多主动关心次数；未自动启用陪伴时强制为 0。",
   relationship_stage_policy: "固定八阶段键与阈值，只编辑显示、语气、称呼尺度和软行为，不能授予权限或绕过 P4。",
+  relationship_positive_stage_cap_key: "普通用户的自动与管理员手动调整均不能超过该阶段；owner_exclusive 不受影响。默认是深度联结。",
+  normal_interaction_band_cap: "普通用户自动或手动可达到的最高互动状态；亲近和爱意始终只属于主要用户。默认是温暖。",
   owner_exclusive_label: "只修改 owner 专属关系的显示名称，不增加管理或安全权限。",
   owner_exclusive_tone: "专属关系的长期表达基线；当前互动状态仍可使本轮收敛。",
   owner_exclusive_address_style: "优先沿用双方已确认的专属称呼。",
@@ -2594,6 +2600,8 @@ const featureSettingGroups = {
   enable_auto_user_profile_creation: ["auto_enable_companion_for_new_users", "auto_profile_platforms", "default_nickname_strategy", "default_nickname", "default_style", "default_relationship_role", "default_relationship_score", "default_interaction_band", "default_proactive_enabled", "default_proactive_daily_limit"],
   enable_custom_relationship_stage_policy: [
     "relationship_stage_policy",
+    "relationship_positive_stage_cap_key",
+    "normal_interaction_band_cap",
     "owner_exclusive_label",
     "owner_exclusive_tone",
     "owner_exclusive_address_style",
@@ -3399,6 +3407,8 @@ const featureSettingTypes = {
   default_relationship_role: { type: "select", options: [["friend", "普通用户 / 朋友"]] },
   default_relationship_score: { type: "number", min: -1200, max: 1200, step: 1 },
   default_interaction_band: { type: "select", options: [["avoidant", "回避"], ["hurt", "受伤"], ["relaxed", "放松"], ["lively", "活泼"], ["warm", "温暖"]] },
+  relationship_positive_stage_cap_key: { type: "select", options: [["familiar", "熟悉"], ["close", "亲近"], ["intimate", "亲密"], ["deeply_bonded", "深度联结"]] },
+  normal_interaction_band_cap: { type: "select", options: [["relaxed", "放松"], ["lively", "活泼"], ["warm", "温暖"]] },
   owner_exclusive_proactive_limit: { type: "number", min: 0, max: 30, step: 1 },
   default_proactive_enabled: { type: "checkbox" },
   default_proactive_daily_limit: { type: "number", min: 0, max: 30, step: 1 },
@@ -5005,7 +5015,10 @@ function applyUserGroupLists(users, groups) {
   state.users = Array.isArray(users?.items) ? users.items : [];
   state.groups = Array.isArray(groups?.items) ? groups.items : [];
   state.userGroupListError = "";
-  if (!state.selectedUserId && state.users[0]) state.selectedUserId = state.users[0].user_id;
+  if (!state.selectedUserId && state.users[0]) {
+    const owner = state.users.find((item) => item.relationship_role === "owner");
+    state.selectedUserId = (owner || state.users[0]).user_id;
+  }
   if (!state.selectedGroupId && state.groups[0]) state.selectedGroupId = state.groups[0].group_id;
 }
 
@@ -12380,38 +12393,104 @@ function renderLearning() {
   switchLearningSection(state.learningSection);
 }
 
+const USER_SORT_STORAGE_KEY = "private_companion_user_sort_v1";
+
+function loadUserSortPreference() {
+  try {
+    const raw = JSON.parse(window.localStorage?.getItem(USER_SORT_STORAGE_KEY) || "{}");
+    if (["recent", "intimacy", "nickname", "created"].includes(raw.key)) state.userSortKey = raw.key;
+    if (["asc", "desc"].includes(raw.direction)) state.userSortDirection = raw.direction;
+  } catch (error) {
+    // 嵌入页面可能禁用 localStorage，排序仍在当前页面会话内生效。
+  }
+}
+
+function saveUserSortPreference() {
+  try {
+    window.localStorage?.setItem(USER_SORT_STORAGE_KEY, JSON.stringify({ key: state.userSortKey, direction: state.userSortDirection }));
+  } catch (error) {}
+}
+
+function userPlatformGroup(user) {
+  return user.platform_group || (user.platform_kind === "telegram" ? "telegram" : ["onebot", "qq_official"].includes(user.platform_kind) || user.is_qq_user ? "qq" : "web_other");
+}
+
+function userCreatedTimestamp(user) {
+  return Number(user.profile_created_at || user.group_profile_created_at || user.auto_profile_created_at || 0);
+}
+
+function compareUsersForList(a, b) {
+  const direction = state.userSortDirection === "asc" ? 1 : -1;
+  let result = 0;
+  if (state.userSortKey === "intimacy") {
+    result = Number(a.relationship_intimacy?.value ?? a.relationship_score ?? 0) - Number(b.relationship_intimacy?.value ?? b.relationship_score ?? 0);
+  } else if (state.userSortKey === "nickname") {
+    result = String(a.display_name || a.nickname || a.user_id).localeCompare(String(b.display_name || b.nickname || b.user_id), "zh-Hans-CN", { numeric: true, sensitivity: "base" });
+  } else if (state.userSortKey === "created") {
+    result = userCreatedTimestamp(a) - userCreatedTimestamp(b);
+  } else {
+    result = Number(a.last_seen_ts || 0) - Number(b.last_seen_ts || 0);
+  }
+  if (result === 0) result = String(a.user_id || "").localeCompare(String(b.user_id || ""), "en", { numeric: true });
+  return result * direction;
+}
+
+function renderUserTableRow(user) {
+  const privateEnabled = Boolean(user.private_companion_enabled ?? user.enabled);
+  const groupRelationshipEnabled = Boolean(user.group_relationship_enabled);
+  const groupProfile = Boolean(user.group_observation_profile);
+  const createdText = user.profile_created || (userCreatedTimestamp(user) ? new Date(userCreatedTimestamp(user) * 1000).toLocaleString() : "未知");
+  const interactionLabel = user.current_interaction?.label || user.current_interaction?.expression_band || "放松";
+  return `
+    <tr data-user-id="${escapeHtml(user.user_id)}" class="${user.user_id === state.selectedUserId ? "is-selected" : ""}">
+      <td class="user-cell identity"><strong title="${escapeHtml(user.display_name || user.nickname || user.user_id)}">${escapeHtml(user.display_name || user.nickname || user.user_id)}</strong> ${userPlatformBadge(user)}${user.relationship_role === "owner" ? ` <span class="badge ok">主人</span>` : ""}${groupProfile ? ` <span class="badge">群聊建档</span>` : ""}${Array.isArray(user.alias_user_ids) && user.alias_user_ids.length ? ` <span class="badge ok" title="${escapeHtml(user.alias_user_ids.join("\\n"))}">已合并 ${escapeHtml(user.alias_user_ids.length)} 个身份</span>` : ""}<br><span class="user-id-line"><span class="muted mono" title="${escapeHtml(user.user_id)}">${escapeHtml(user.user_id)}</span><button type="button" class="copy-id-btn" data-copy-user-id="${escapeHtml(user.user_id)}">复制</button></span></td>
+      <td class="user-cell relation"><span class="badge ${privateEnabled ? "ok" : "off"}">${escapeHtml(privateEnabled ? "私聊启用" : "私聊仅观测")}</span> ${groupRelationshipEnabled ? `<span class="badge ok">群关系启用</span>` : ""} <span class="badge">${escapeHtml(user.relationship_role_label || "次要用户")}</span><br><span class="relationship-phase-summary"><b>${escapeHtml(user.relationship_intimacy?.phase?.label || user.relationship_intimacy?.band || "初识")}</b><small>亲密度 ${escapeHtml(user.relationship_intimacy?.value ?? 0)} · 互动 ${escapeHtml(interactionLabel)}</small></span></td>
+      <td class="user-cell compact">${groupProfile ? `观察群 ${escapeHtml(user.observed_group_count || 0)} 个 · 群关系事件 ${escapeHtml(user.group_relationship_event_count || 0)}<br><span class="muted">${escapeHtml(user.private_memory_enabled ? "私聊记忆启用" : "私聊记忆关闭")}</span>` : `入站 ${escapeHtml(user.inbound_count || 0)} · 回复 ${escapeHtml(user.reply_count || 0)}<br><span class="muted">记忆 ${escapeHtml(user.memory_items || 0)} 条</span>`}</td>
+      <td class="user-cell proactive">${privateEnabled ? `<span>今日 ${escapeHtml(user.sent_today || 0)} · 总计 ${escapeHtml(user.proactive_sent_count || 0)}</span><br><span class="muted truncate" title="${escapeHtml(user.next_proactive || "")}">${escapeHtml(user.next_proactive || "暂无主动计划")}</span>` : `<span>不主动触达</span><br><span class="muted">私聊陪伴关闭</span>`}</td>
+      <td class="user-cell recent">${escapeHtml(user.last_seen || "暂无活动")}<br><span class="muted" title="${escapeHtml(createdText)}">建档 ${escapeHtml(createdText)}</span></td>
+      <td class="user-cell action"><button type="button" class="table-action ${privateEnabled ? "danger-outline" : ""}" data-user-toggle="${escapeHtml(user.user_id)}">${escapeHtml(privateEnabled ? "关闭私聊" : "开启私聊")}</button></td>
+    </tr>`;
+}
+
+function renderUserGroupRows(groupKey, label, note, users, options = {}) {
+  if (!users.length) return "";
+  const collapsed = options.fixedOpen ? false : Boolean(state.userPlatformCollapsed[groupKey]);
+  return `
+    <tr class="user-platform-group ${options.owner ? "is-owner-group" : ""}" data-user-platform-group="${escapeHtml(groupKey)}">
+      <td colspan="6"><button type="button" ${options.fixedOpen ? "disabled" : `data-user-platform-toggle="${escapeHtml(groupKey)}"`} aria-expanded="${collapsed ? "false" : "true"}"><span>${options.fixedOpen ? "★" : collapsed ? "▸" : "▾"}</span><b>${escapeHtml(label)}</b><small>${escapeHtml(note)}</small><em>${users.length}</em></button></td>
+    </tr>
+    ${collapsed ? "" : users.map(renderUserTableRow).join("")}`;
+}
+
 function renderUsers() {
   const keyword = ($("#userFilter").value || "").trim().toLowerCase();
   const rows = state.users.filter((user) => {
-    const text = `${user.user_id} ${user.nickname} ${user.umo}`.toLowerCase();
+    const text = `${user.user_id} ${user.nickname} ${user.display_name} ${user.umo}`.toLowerCase();
     return !keyword || text.includes(keyword);
   });
+  const sortSelect = $("#userSort");
+  if (sortSelect) sortSelect.value = state.userSortKey;
+  const directionButton = $("#userSortDirection");
+  if (directionButton) {
+    directionButton.textContent = state.userSortDirection === "asc" ? "升序 ↑" : "降序 ↓";
+    directionButton.setAttribute("aria-label", state.userSortDirection === "asc" ? "当前升序，点击切换为降序" : "当前降序，点击切换为升序");
+  }
+  const owners = rows.filter((user) => user.relationship_role === "owner").sort(compareUsersForList);
+  const regularRows = rows.filter((user) => user.relationship_role !== "owner");
   const groupSpecs = [
     ["qq", "QQ", "NapCat / OneBot 与 QQ 官方"],
     ["telegram", "Telegram", "Telegram 适配器"],
     ["web_other", "网页 / 其他", "AstrBot WebChat 与其他适配器"],
   ];
-  const groupedRows = groupSpecs.map(([groupKey, label, note]) => {
-    const users = rows
-      .filter((user) => (user.platform_group || (user.platform_kind === "telegram" ? "telegram" : ["onebot", "qq_official"].includes(user.platform_kind) || user.is_qq_user ? "qq" : "web_other")) === groupKey)
-      .sort((a, b) => Number(b.last_seen_ts || 0) - Number(a.last_seen_ts || 0));
-    if (!users.length) return "";
-    const collapsed = Boolean(state.userPlatformCollapsed[groupKey]);
-    return `
-      <tr class="user-platform-group" data-user-platform-group="${escapeHtml(groupKey)}">
-        <td colspan="6"><button type="button" data-user-platform-toggle="${escapeHtml(groupKey)}" aria-expanded="${collapsed ? "false" : "true"}"><span>${collapsed ? "▸" : "▾"}</span><b>${escapeHtml(label)}</b><small>${escapeHtml(note)}</small><em>${users.length}</em></button></td>
-      </tr>
-      ${collapsed ? "" : users.map((user) => `
-      <tr data-user-id="${escapeHtml(user.user_id)}" class="${user.user_id === state.selectedUserId ? "is-selected" : ""}">
-        <td class="user-cell identity"><strong title="${escapeHtml(user.display_name || user.nickname || user.user_id)}">${escapeHtml(user.display_name || user.nickname || user.user_id)}</strong> ${userPlatformBadge(user)}${Array.isArray(user.alias_user_ids) && user.alias_user_ids.length ? ` <span class="badge ok" title="${escapeHtml(user.alias_user_ids.join("\\n"))}">已合并 ${escapeHtml(user.alias_user_ids.length)} 个身份</span>` : ""}<br><span class="user-id-line"><span class="muted mono" title="${escapeHtml(user.user_id)}">${escapeHtml(user.user_id)}</span><button type="button" class="copy-id-btn" data-copy-user-id="${escapeHtml(user.user_id)}">复制</button></span></td>
-        <td class="user-cell relation">${user.observation_only ? `<span class="badge off">仅观察</span> <span class="muted">群聊来源</span><br><span class="relationship-phase-summary"><b>中性关系</b><small>不进入亲密度链路</small></span>` : `<span class="badge ${user.enabled ? "" : "off"}">${escapeHtml(user.enabled ? "启用" : "停用")}</span> <span class="badge">${escapeHtml(user.relationship_role_label || "次要用户")}</span> <span class="muted">${escapeHtml(user.relationship_stage || "未分层")}</span><br><span class="relationship-phase-summary"><b>${escapeHtml(user.relationship_intimacy?.phase?.label || user.relationship_intimacy?.band || "初识")}</b><small>亲密度 ${escapeHtml(user.relationship_intimacy?.value ?? 0)}</small></span>`}</td>
-        <td class="user-cell compact">${user.observation_only ? `观察群 ${escapeHtml(user.observed_group_count || 0)} 个<br><span class="muted">无私聊记忆</span>` : `入站 ${escapeHtml(user.inbound_count)} · 回复 ${escapeHtml(user.reply_count)}<br><span class="muted">记忆 ${escapeHtml(user.memory_items)} 条</span>`}</td>
-        <td class="user-cell proactive">${user.observation_only ? `<span>不主动触达</span><br><span class="muted">无投递路线</span>` : `<span>今日 ${escapeHtml(user.sent_today)} · 总计 ${escapeHtml(user.proactive_sent_count)}</span><br><span class="muted truncate" title="${escapeHtml(user.next_proactive || "")}">${escapeHtml(user.next_proactive)}</span>`}</td>
-        <td class="user-cell recent">${escapeHtml(user.last_seen)}<br><span class="muted">${user.observation_only ? "最近群聊观察" : `上次主动 ${escapeHtml(user.last_sent)}`}</span></td>
-        <td class="user-cell action">${user.observation_only ? `<span class="badge off">只读观察</span>` : `<button type="button" class="table-action ${user.enabled ? "danger-outline" : ""}" data-user-toggle="${escapeHtml(user.user_id)}">${escapeHtml(user.enabled ? "停用" : "启用")}</button>`}</td>
-      </tr>
-    `).join("")}`;
-  }).join("");
+  const groupedRows = [
+    renderUserGroupRows("owner", "主要用户", "主人始终置顶，不受排序字段影响", owners, { fixedOpen: true, owner: true }),
+    ...groupSpecs.map(([groupKey, label, note]) => renderUserGroupRows(
+      groupKey,
+      label,
+      note,
+      regularRows.filter((user) => userPlatformGroup(user) === groupKey).sort(compareUsersForList),
+    )),
+  ].join("");
   $("#userRows").innerHTML = rows.length ? groupedRows : `<tr><td class="empty" colspan="6">暂无用户档案</td></tr>`;
   document.querySelectorAll("[data-user-platform-toggle]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -12425,10 +12504,11 @@ function renderUsers() {
       event.stopPropagation();
       const user = state.users.find((item) => item.user_id === button.dataset.userToggle);
       if (!user) return;
+      const privateEnabled = Boolean(user.private_companion_enabled ?? user.enabled);
       await runAction(() => postJson("/user/update", {
         user_id: user.user_id,
-        enabled: !user.enabled,
-      }), !user.enabled ? "已启用用户" : "已停用用户", button);
+        enabled: !privateEnabled,
+      }), !privateEnabled ? "已开启私聊陪伴" : "已关闭私聊陪伴", button);
     });
   });
   document.querySelectorAll("[data-copy-user-id]").forEach((button) => {
@@ -12447,6 +12527,8 @@ function renderUsers() {
   renderUserDetail();
 }
 
+loadUserSortPreference();
+
 async function renderUserDetail(forceFetch = false) {
   const box = $("#userDetail");
   if (!state.selectedUserId) {
@@ -12462,16 +12544,16 @@ async function renderUserDetail(forceFetch = false) {
       return;
     }
   }
-  if (detail?.observation_only) {
-    box.innerHTML = renderObservationUserDetail(detail);
-    return;
-  }
+  const privateEnabled = Boolean(detail.private_companion_enabled ?? detail.enabled);
+  const groupRelationshipEnabled = Boolean(detail.group_relationship_enabled);
+  const groupProfile = Boolean(detail.group_observation_profile);
+  const groupOnly = groupProfile && !privateEnabled;
   box.innerHTML = `
+    ${groupProfile ? `<section class="group-relationship-profile-banner"><div><span class="relationship-kicker">GROUP RELATIONSHIP PROFILE</span><h3>群聊关系档案</h3><p>这是完整用户关系档案。群聊中的有效互动会参与亲密度和当前互动表达；私聊陪伴、主动联系、私聊/跨群记忆与 P4 默认关闭。</p></div><div><span class="badge ${groupRelationshipEnabled ? "ok" : "off"}">${escapeHtml(groupRelationshipEnabled ? "群关系启用" : "群关系关闭")}</span><span class="badge ${privateEnabled ? "ok" : "off"}">${escapeHtml(privateEnabled ? "私聊陪伴启用" : "私聊仅观测")}</span></div></section>` : ""}
     <div class="toolbar">
-      <button data-user-action="toggle">${escapeHtml(detail.enabled ? "停用用户陪伴" : "启用用户陪伴")}</button>
-      <button data-user-action="reset_daily">重置今日额度</button>
-      <button data-user-action="clear_schedule">清空主动计划</button>
-      <button data-user-action="delete" class="danger">删除用户档案</button>
+      <button data-user-action="toggle">${escapeHtml(privateEnabled ? "关闭私聊陪伴" : "开启私聊陪伴")}</button>
+      ${privateEnabled ? `<button data-user-action="reset_daily">重置今日额度</button><button data-user-action="clear_schedule">清空主动计划</button>` : ""}
+      ${groupOnly ? "" : `<button data-user-action="delete" class="danger">删除用户档案</button>`}
     </div>
     <form id="userEditForm" class="inline-form">
       <label>称呼 <input name="nickname" value="${escapeHtml(detail.nickname || "")}" placeholder="例如 昵称 / 名字" /></label>
@@ -12482,7 +12564,7 @@ async function renderUserDetail(forceFetch = false) {
           <option value="friend" ${detail.relationship_role !== "owner" ? "selected" : ""}>次要用户</option>
         </select>
       </label>
-      <label>每日主动 <input name="proactive_daily_limit" type="number" min="-1" max="30" step="1" value="${escapeHtml(detail.proactive_daily_limit ?? -1)}" /></label>
+      <label>每日主动 <input name="proactive_daily_limit" type="number" min="-1" max="30" step="1" value="${escapeHtml(detail.proactive_daily_limit ?? -1)}" ${privateEnabled ? "" : "disabled"} /></label>
       <button type="submit">保存</button>
     </form>
     ${renderCompanionIntimacyEditor(detail)}
@@ -12494,7 +12576,8 @@ async function renderUserDetail(forceFetch = false) {
     </div>
     <div class="detail-grid">
       ${renderRelationshipPanel(detail.relationship_panel)}
-      ${detailBlock("关系和主动", detail.formatted?.relationship || "", [["角色", detail.relationship_role_label || ""], ["有效主动上限", `${detail.effective_daily_limit_text || formatProactiveLimit(detail.effective_daily_limit, detail.effective_daily_limit_unlimited)} / 天`], ["下次主动", detail.formatted?.next_proactive || detail.next_proactive], ["动作偏好", detail.formatted?.action_affinity || ""]])}
+      ${renderUserMemorySummary(detail.memory_summary)}
+      ${detailBlock("关系能力", detail.formatted?.relationship || "", [["角色", detail.relationship_role_label || ""], ["群聊关系", groupRelationshipEnabled ? "启用：亲密度与互动表达生效" : "关闭"], ["私聊陪伴", privateEnabled ? "启用" : "关闭：仅在群聊中观测和互动"], ["主动联系", detail.proactive_contact_enabled ? `${detail.effective_daily_limit_text || formatProactiveLimit(detail.effective_daily_limit, detail.effective_daily_limit_unlimited)} / 天` : "关闭"], ["私聊记忆", detail.private_memory_enabled ? "启用" : "关闭"], ["跨群记忆", detail.cross_group_memory_enabled ? "启用" : "关闭"], ["P4", detail.p4_eligible ? "按真实聊天安全门判断" : "不参与"]])}
       ${renderPrivateDeliveryRoute(detail)}
       ${renderPrivateBehaviorHabits(detail)}
       ${renderUserP4RuntimeStatus(detail.p4_runtime)}
@@ -12507,34 +12590,6 @@ async function renderUserDetail(forceFetch = false) {
     </div>
   `;
   bindUserActions(detail);
-}
-
-function renderObservationUserDetail(detail) {
-  const member = detail?.worldbook_member && typeof detail.worldbook_member === "object" ? detail.worldbook_member : {};
-  const observedGroups = Number(detail?.observed_group_count || member.observed_group_count || 0);
-  return `
-    <section class="observation-profile-card" aria-labelledby="observationProfileTitle">
-      <header>
-        <div><span class="relationship-kicker">GROUP OBSERVATION</span><h2 id="observationProfileTitle">${escapeHtml(detail.display_name || detail.nickname || detail.user_id)}</h2><p class="mono">${escapeHtml(detail.user_id || "")}</p></div>
-        <span class="badge off">仅观察档案</span>
-      </header>
-      <div class="observation-boundary-grid">
-        <section><span>档案来源</span><strong>白名单群聊实际发言</strong><small>已观察 ${escapeHtml(observedGroups)} 个群聊范围</small></section>
-        <section><span>关系状态</span><strong>中性观察</strong><small>不结算私聊亲密度与互动表达</small></section>
-        <section><span>主动联系</span><strong>禁止</strong><small>不会进入主动搭话、额度或投递链路</small></section>
-        <section><span>记忆与安全</span><strong>隔离</strong><small>不授予私聊记忆、跨群记忆、owner 或 P4 权限</small></section>
-      </div>
-      <div class="detail-grid">
-        ${detailBlock("群聊观察说明", member.boundary_note || detail.relationship_panel?.message || "该档案仅用于用户页识别和当前群聊观察。发生真实私聊后会按精确平台身份合并，不会把群聊正文升级为私聊记忆。", [
-          ["平台", detail.platform_label || "QQ"],
-          ["最近观察", detail.last_seen || "暂无"],
-          ["私聊投递", "不可用"],
-          ["页面操作", "只读"],
-        ])}
-        ${userWorldbookBlock(member)}
-      </div>
-    </section>
-  `;
 }
 
 function renderCompanionIntimacyEditor(detail) {
@@ -12687,6 +12742,56 @@ function renderRelationshipPanel(panel) {
   ]);
 }
 
+function memorySummaryCount(summary, key) {
+  const counts = summary?.counts && typeof summary.counts === "object" ? summary.counts : {};
+  const value = counts[key] ?? summary?.[`${key}_count`] ?? summary?.[key];
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? String(Math.floor(number)) : "-";
+}
+
+function safeMemorySummaryText(value) {
+  return String(value || "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/https?:\/\/\S+/giu, "[已脱敏链接]")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu, "[已脱敏邮箱]")
+    .replace(/\d{5,}/gu, "[已脱敏编号]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 96);
+}
+
+function safeMemoryWorkspaceUrl(value) {
+  const url = String(value || "").trim();
+  return /^\/[A-Za-z0-9_./-]*$/u.test(url) ? url : "";
+}
+
+function renderUserMemorySummary(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+  const available = value.available !== false && value.enabled !== false;
+  if (!available) {
+    return `<section class="detail-block user-memory-summary is-unavailable"><h2>长期记忆摘要</h2><p>当前不可用；不展示底层错误或原始数据。</p></section>`;
+  }
+  const rawItems = [
+    ["画像", value.profile_summary ?? value.profile ?? value.summaries?.profile],
+    ["偏好", value.preference_summary ?? value.preferences_summary ?? value.summaries?.preferences],
+    ["关系", value.relationship_summary ?? value.summaries?.relationship],
+    ["私聊", value.private_chat_summary ?? value.summaries?.private_chat],
+  ];
+  const snippets = rawItems
+    .map(([label, text]) => [label, safeMemorySummaryText(text)])
+    .filter(([, text]) => text)
+    .slice(0, 3);
+  const workspaceUrl = safeMemoryWorkspaceUrl(value.workspace_url || value.workspace_path);
+  return `
+    <section class="detail-block user-memory-summary">
+      <div class="user-memory-summary-head"><div><h2>长期记忆摘要</h2><p>仅显示脱敏概览；完整记录仍由记忆插件独立管理。</p></div><span class="badge ok">可用</span></div>
+      <div class="user-memory-summary-counts"><span><b>${memorySummaryCount(value, "profile")}</b>画像</span><span><b>${memorySummaryCount(value, "preference")}</b>偏好</span><span><b>${memorySummaryCount(value, "relationship")}</b>关系</span><span><b>${memorySummaryCount(value, "private_chat")}</b>私聊</span></div>
+      ${snippets.length ? `<div class="user-memory-summary-snippets">${snippets.map(([label, text]) => `<p><b>${escapeHtml(label)}</b><span>${escapeHtml(text)}</span></p>`).join("")}</div>` : `<p class="muted">暂无可展示的脱敏摘要。</p>`}
+      ${workspaceUrl ? `<div class="user-memory-summary-actions"><a class="button-link" href="${escapeHtml(workspaceUrl)}">打开 Memory 工作区</a></div>` : ""}
+    </section>
+  `;
+}
+
 function renderUserP4RuntimeStatus(status) {
   const p4 = status && typeof status === "object" ? status : {};
   const gateLabel = p4.reply_gate === "host_verified_event_only" ? "真实聊天事件内生效" : "暂不可确认";
@@ -12703,6 +12808,12 @@ function renderUserP4RuntimeStatus(status) {
 
 function renderPrivateDeliveryRoute(detail) {
   const route = detail?.delivery_route && typeof detail.delivery_route === "object" ? detail.delivery_route : {};
+  if (route.reason === "private_companion_disabled" || !Boolean(detail?.private_companion_enabled ?? detail?.enabled)) {
+    return detailBlock("主动投递会话", "私聊陪伴当前关闭；群聊关系档案不会自动获得投递路线。", [
+      ["群聊关系", detail?.group_relationship_enabled ? "启用" : "关闭"],
+      ["主动联系", "关闭"],
+    ]);
+  }
   const recentError = String(route.recent_error || "").trim();
   const errorLabel = route.recent_error_recovered ? "最近错误（已恢复）" : "最近错误";
   const routeCount = Number(route.route_count || 0);
@@ -13949,20 +14060,21 @@ function bindUserActions(detail) {
       showToast("请先把专属联结切换为一个普通关系阶段，再修改主要用户角色", "error");
       return;
     }
-    await runAction(() => postJson("/user/update", {
+    const body = {
       user_id: detail.user_id,
       nickname: form.get("nickname"),
       style: form.get("style"),
       relationship_role: selectedRole,
-      proactive_daily_limit: Number(form.get("proactive_daily_limit") || -1),
-    }), "已保存用户档案", event.submitter);
+    };
+    if (form.has("proactive_daily_limit")) body.proactive_daily_limit = Number(form.get("proactive_daily_limit"));
+    await runAction(() => postJson("/user/update", body), "已保存用户档案", event.submitter);
     await refreshSelectedUserDetail();
   });
   document.querySelectorAll("[data-user-action]").forEach((button) => {
     button.addEventListener("click", async () => {
       const action = button.dataset.userAction;
       const body = { user_id: detail.user_id };
-      if (action === "toggle") body.enabled = !detail.enabled;
+      if (action === "toggle") body.enabled = !Boolean(detail.private_companion_enabled ?? detail.enabled);
       if (action === "reset_daily") body.reset_daily = true;
       if (action === "clear_schedule") body.clear_schedule = true;
       if (action === "clear_emotion_state") {
@@ -20873,7 +20985,10 @@ function featureSwitchItem(key) {
   let stateText = locked ? (tempUnlocked ? "临时放行" : "已锁定") : checked ? "开启" : "关闭";
   if (!locked && key === "enable_custom_relationship_stage_policy") {
     const count = normalizeRelationshipPolicy(state.overview?.settings?.relationship_stage_policy).length || 8;
-    stateText = checked ? `自定义 · ${count} 阶段` : `内置 · ${count} 阶段`;
+    const settings = state.overview?.settings || {};
+    const stageCap = relationshipStageCapLabel(settings.relationship_positive_stage_cap_key || "deeply_bonded");
+    const interactionCap = normalInteractionCapLabel(settings.normal_interaction_band_cap || "warm");
+    stateText = `${checked ? "自定义" : "内置"} · ${count} 阶段｜关系上限 ${stageCap}｜互动上限 ${interactionCap}`;
   }
   if (!locked && key === "enable_auto_user_profile_creation") {
     stateText = checked
@@ -20902,6 +21017,14 @@ function featureSwitchItem(key) {
       ${locked ? `<button type="button" class="feature-temp-unlock-btn" data-proactive-temp-unlock="${escapeHtml(key)}" data-action="${tempUnlocked ? "clear" : "unlock"}">${escapeHtml(tempUnlocked ? "取消放行" : "临时放行")}</button>` : ""}
     </section>
   `;
+}
+
+function relationshipStageCapLabel(key) {
+  return ({ familiar: "熟悉", close: "亲近", intimate: "亲密", deeply_bonded: "深度联结" })[String(key)] || "深度联结";
+}
+
+function normalInteractionCapLabel(key) {
+  return ({ relaxed: "放松", lively: "活泼", warm: "温暖" })[String(key)] || "温暖";
 }
 
 function featureGroupForKey(key) {
@@ -20970,6 +21093,8 @@ function featureRelatedSettings(key) {
       main_user_mention_voice_keywords: "",
       main_user_mention_voice_probability: 0,
       main_user_mention_voice_prompt: "",
+      relationship_positive_stage_cap_key: "deeply_bonded",
+      normal_interaction_band_cap: "warm",
     };
     return Object.prototype.hasOwnProperty.call(defaults, name) ? defaults[name] : undefined;
   };
@@ -28434,6 +28559,16 @@ $("#memoEditorForm")?.addEventListener("submit", async (event) => {
   }, state.memoEditorId ? "便签已更新" : "便签已保存", submit, { reload: false });
 });
 $("#userFilter").addEventListener("input", renderUsers);
+$("#userSort").addEventListener("change", (event) => {
+  state.userSortKey = ["recent", "intimacy", "nickname", "created"].includes(event.currentTarget.value) ? event.currentTarget.value : "recent";
+  saveUserSortPreference();
+  renderUsers();
+});
+$("#userSortDirection").addEventListener("click", () => {
+  state.userSortDirection = state.userSortDirection === "asc" ? "desc" : "asc";
+  saveUserSortPreference();
+  renderUsers();
+});
 $("#groupFilter").addEventListener("input", renderGroups);
 $("#worldbookMemberFilter").addEventListener("input", renderWorldbook);
 $("#featureFilter").addEventListener("input", renderFeatureSwitches);

@@ -139,8 +139,10 @@ class GroupObservationProfileTests(unittest.TestCase):
         self.assertIn("include_observation=True", group_source)
         self.assertIn("profile.get(\"observation_only\")", worldbook_source)
         self.assertIn('"proactive_contact_enabled": bool(item.get("proactive_contact_enabled", False))', api_source)
-        self.assertIn("仅观察", panel_source)
-        self.assertNotIn("self._get_user(sender_id)", group_source)
+        self.assertIn("私聊仅观测", panel_source)
+        self.assertIn("_ensure_group_relationship_user_profile", worldbook_source)
+        self.assertIn("group_relationship_enabled", group_source)
+        self.assertIn("群聊关系档案", panel_source)
 
 
 if __name__ == "__main__":

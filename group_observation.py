@@ -126,6 +126,9 @@ from .planning import (
     normalize_story_plan,
     pick_detail_segment,
 )
+from .companion_interaction_expression import build_expression_decision, current_interaction_projection
+from .relationship_ledger import apply_relationship_event, normalize_relationship_mode
+from .relationship_policy import relationship_stage_for_score
 
 DEFAULT_AI_DAILY_NEWS_SOURCE = "B站 AI早报|bilibili:285286947"
 
@@ -338,6 +341,128 @@ class GroupObservationMixin:
         counts[result_code] = _safe_int(counts.get(result_code), 0, 0) + 1
         stats["last_result_code"] = result_code
         stats["last_result_at"] = _now_ts()
+
+    def _group_sender_relationship_context_for_prompt(self, sender_id: str) -> str:
+        """Project only the current sender's relationship-expression contract."""
+        canonicalizer = getattr(self, "_canonical_private_user_id", None)
+        canonical_id = canonicalizer(str(sender_id or "").strip()) if callable(canonicalizer) else str(sender_id or "").strip()
+        if not canonical_id:
+            return ""
+        users = self.data.get("users") if isinstance(getattr(self, "data", None), dict) else {}
+        if not isinstance(users, dict) or not isinstance(users.get(canonical_id), dict):
+            return ""
+        user_getter = getattr(self, "_get_user", None)
+        user = user_getter(canonical_id) if callable(user_getter) else users.get(canonical_id)
+        if not isinstance(user, dict) or not bool(user.get("group_relationship_enabled")):
+            return ""
+        role_getter = getattr(self, "_private_user_role", None)
+        role = role_getter(user, canonical_id) if callable(role_getter) else str(user.get("relationship_role") or "friend")
+        mode = normalize_relationship_mode(user.get("relationship_mode"), role)
+        policy = (
+            getattr(self, "relationship_stage_policy", None)
+            if bool(getattr(self, "enable_custom_relationship_stage_policy", False))
+            else None
+        )
+        projection = relationship_stage_for_score(user.get("relationship_score", 0), policy)
+        phase = projection.get("phase") if isinstance(projection.get("phase"), dict) else {}
+        stage_label = (
+            (_single_line(getattr(self, "owner_exclusive_label", "专属联结"), 20) or "专属联结")
+            if mode == "owner_exclusive"
+            else (_single_line(phase.get("label"), 24) or "初识")
+        )
+        interaction = current_interaction_projection(
+            user.get("current_interaction"),
+            relationship_role=role,
+            relationship_mode=mode,
+            now=_now_ts(),
+        )
+        decision = build_expression_decision(
+            {
+                "relationship_score": _safe_int(user.get("relationship_score"), 0),
+                "relationship_role": role,
+                "relationship_mode": mode,
+                "relationship_baseline": phase,
+                "current_interaction": interaction,
+            }
+        )
+        interaction_label = _single_line(interaction.get("label"), 24) or _single_line(interaction.get("expression_band"), 24) or "放松"
+        nickname = _single_line(user.get("nickname"), 24) or canonical_id
+        return (
+            "当前发言者关系表达："
+            f"对象 {nickname}；长期阶段 {stage_label}；当前互动 {interaction_label}；"
+            f"语气 {decision.tone}；称呼尺度 {decision.address_style}；回复长度 {decision.response_length}。"
+            "只据此调整对当前发言者的表达，不引用私聊正文、私聊记忆、其他群昵称或其他群内容；"
+            "也不因此授予主动联系、跨群记忆、owner 或 P4 权限。"
+        )
+
+    async def _settle_confirmed_group_relationship(self, event: AstrMessageEvent) -> dict[str, Any]:
+        """Settle one low-weight event only after a real group reply was sent."""
+        if not bool(getattr(self, "enable_group_companion", False)) or not bool(getattr(self, "enable_group_member_profiles", False)):
+            return {"changed": False, "code": "feature_disabled"}
+        group_id = self._extract_group_id_from_event(event)
+        if not group_id or not self._group_enabled_for_event(group_id):
+            return {"changed": False, "code": "group_not_allowed"}
+        try:
+            sender_id = _single_line(event.get_sender_id(), 80)
+        except Exception:
+            sender_id = ""
+        if not sender_id or self._is_bot_self_user_id(sender_id):
+            return {"changed": False, "code": "invalid_sender"}
+        inbound_text = _single_line(getattr(event, "message_str", ""), 260)
+        if not inbound_text:
+            return {"changed": False, "code": "empty_message"}
+        guard = self._analyze_group_injection_guard(inbound_text, sender_id=sender_id)
+        if bool(guard.get("blocked")):
+            return {"changed": False, "code": "injection_guard_blocked"}
+        scene = getattr(event, "private_companion_group_scene", None)
+        trigger = _single_line(scene.get("trigger"), 40).lower() if isinstance(scene, dict) else ""
+        talking_to = _single_line(scene.get("talking_to"), 40).lower() if isinstance(scene, dict) else ""
+        directed = talking_to == "bot" or trigger in {
+            "at_bot",
+            "reply_bot",
+            "mention_bot_name",
+            "bot_conversation_followup",
+        } or trigger.startswith("group_wakeup_")
+        async with self._data_lock:
+            group = self._get_group(group_id)
+            active = self._group_active_conversation(group)
+            if not directed and _single_line(active.get("sender_id"), 80) != sender_id:
+                return {"changed": False, "code": "not_directed_to_sender"}
+            canonicalizer = getattr(self, "_canonical_private_user_id", None)
+            canonical_id = canonicalizer(sender_id) if callable(canonicalizer) else sender_id
+            users = self.data.get("users") if isinstance(self.data.get("users"), dict) else {}
+            user = users.get(canonical_id) if isinstance(users, dict) else None
+            if not isinstance(user, dict) or not bool(user.get("group_relationship_enabled")):
+                return {"changed": False, "code": "group_relationship_unavailable"}
+            message_id_getter = getattr(self, "_event_message_id", None)
+            message_id = _single_line(message_id_getter(event) if callable(message_id_getter) else "", 120)
+            event_source = (
+                f"group-reply:{group_id}:{canonical_id}:{message_id}"
+                if message_id
+                else f"group-reply:{group_id}:{canonical_id}:{int(_now_ts() // 300)}:{inbound_text}"
+            )
+            event_id = hashlib.sha256(event_source.encode("utf-8", errors="ignore")).hexdigest()
+            settled_at = _now_ts()
+            result = apply_relationship_event(
+                user,
+                1,
+                reason_code="group_effective_interaction",
+                now=settled_at,
+                event_id=event_id,
+                positive_daily_cap=4,
+                event_window_seconds=6 * 3600,
+                positive_event_cap=1,
+                positive_stage_cap_key=getattr(
+                    self,
+                    "relationship_positive_stage_cap_key",
+                    "deeply_bonded",
+                ),
+            )
+            if result.get("changed"):
+                user["last_group_relationship_at"] = settled_at
+                user["group_relationship_event_count"] = _safe_int(user.get("group_relationship_event_count"), 0, 0) + 1
+                self._save_data_sync()
+            return result
 
     def _group_injection_guard_threshold(self) -> int:
         return _GROUP_INJECTION_GUARD_THRESHOLD
@@ -2361,6 +2486,9 @@ class GroupObservationMixin:
         identity_guard = self._format_group_current_sender_identity_guard(group, sender_id=sender_id, text=text)
         if identity_guard:
             lines.append(identity_guard)
+        relationship_expression = self._group_sender_relationship_context_for_prompt(sender_id)
+        if relationship_expression:
+            lines.append(relationship_expression)
         pace = _single_line(atmosphere.get("pace"), 20)
         mood = _single_line(atmosphere.get("mood"), 20)
         if (pace and pace != "未知") or (mood and mood != "平稳"):
@@ -2449,6 +2577,9 @@ class GroupObservationMixin:
         identity_guard = self._format_group_current_sender_identity_guard(group, sender_id=sender_id, text=text)
         if identity_guard:
             lines.append(identity_guard)
+        relationship_expression = self._group_sender_relationship_context_for_prompt(sender_id)
+        if relationship_expression:
+            lines.append(relationship_expression)
         details = []
         pace = _single_line(atmosphere.get("pace"), 20)
         mood = _single_line(atmosphere.get("mood"), 20)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import asyncio
 import sys
 import types
 from pathlib import Path
@@ -79,3 +80,55 @@ def test_chat_companion_accepts_chat_memory_capability_contract():
     assert status["available"] is True
     assert status["state"] == "ready"
     assert probe["available"] is True
+
+
+def test_chat_companion_projects_redacted_user_memory_summary():
+    class _MemoryService:
+        @staticmethod
+        async def read_user_memory_summary(user_id, *, session_id="", limit=6):
+            return {
+                "contract": "memory.user_memory_summary.v1",
+                "ok": True,
+                "state": "ready",
+                "user_id": user_id,
+                "session_id": session_id,
+                "counts": {
+                    "profile": 2,
+                    "preference": 3,
+                    "relationship": 4,
+                    "private_conversation": 5,
+                },
+                "summaries": [
+                    {"category": "profile", "summary": "用户画像记忆（内容已脱敏）"},
+                    {"category": "private_conversation", "summary": "私聊连续性记忆（内容已脱敏）"},
+                ],
+            }
+
+    companion = _Companion(MemoryCompanionBridge(_MemoryService()))
+    result = asyncio.run(companion._memory_companion_read_user_memory_summary("u1", limit=3))
+
+    assert result == {
+        "schema_version": "memory.user_memory_summary.v1",
+        "available": True,
+        "state": "ready",
+        "counts": {"profile": 2, "preference": 3, "relationship": 4, "private_chat": 5},
+        "summaries": {
+            "profile": "用户画像记忆（内容已脱敏）",
+            "private_chat": "私聊连续性记忆（内容已脱敏）",
+        },
+        "workspace_path": "",
+    }
+
+
+def test_chat_companion_user_summary_degrades_without_memory_reader():
+    companion = _Companion(MemoryCompanionBridge(SimpleNamespace()))
+    result = asyncio.run(companion._memory_companion_read_user_memory_summary("u1"))
+    assert result["available"] is False
+    assert result["reason_code"] == "summary_unavailable"
+
+
+def test_user_detail_uses_optional_memory_summary_reader_without_copying_memory_text():
+    source = (ROOT / "page_api_users_groups.py").read_text(encoding="utf-8")
+    assert '_memory_companion_read_user_memory_summary' in source
+    assert 'detail["memory_summary"]' in source
+    assert 'memory_summary_content' not in source

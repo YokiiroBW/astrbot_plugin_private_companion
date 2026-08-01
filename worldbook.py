@@ -470,12 +470,11 @@ class WorldbookMixin:
         group_card: str = "",
         now: float | None = None,
     ) -> dict[str, Any] | None:
-        """Create the non-authoritative role card for an observed group speaker.
+        """Create the group-scoped worldbook half of a unified relationship profile.
 
-        This profile is intentionally excluded from normal worldbook lookup. It
-        exists for the relationship view and the current group observation only;
-        it cannot become a private target, a proactive recipient, or cross-group
-        memory merely because the sender spoke once in a whitelisted group.
+        The worldbook card keeps group aliases and observation evidence.  A
+        separate exact-identity user record owns relationship score and current
+        interaction, while private delivery, private memory and P4 remain off.
         """
         sender_id = _single_line(sender_id, 40)
         group_id = _single_line(group_id, 80)
@@ -498,9 +497,9 @@ class WorldbookMixin:
                 "gender": "",
                 "aliases": [],
                 "observed_names": [],
-                "content": "白名单群内实际发言自动建立的仅观察角色档案。",
-                "identity_note": f"QQ {sender_id}，仅观察角色档案。",
-                "boundary_note": "仅用于当前群观察和关系展示；不用于私聊、主动触达、跨群记忆、P4 计分或黑屋。",
+                "content": "白名单群内实际发言自动建立的群聊关系资料。",
+                "identity_note": f"QQ {sender_id}，群聊关系档案。",
+                "boundary_note": "群聊关系可参与长期亲密度与互动表达；私聊陪伴、主动触达、私聊/跨群记忆和 P4 默认关闭。",
                 "important_memories": [],
                 "enabled": True,
                 "priority": 0,
@@ -519,7 +518,17 @@ class WorldbookMixin:
             profiles[sender_id] = profile
         if not bool(profile.get("observation_only")):
             # An explicit profile keeps its own identity and permissions.  We
-            # only retain the group-scoped alias below.
+            # retain its worldbook authority while the exact identity still
+            # receives the same bounded group relationship profile.
+            relationship_ensurer = getattr(self, "_ensure_group_relationship_user_profile", None)
+            if callable(relationship_ensurer):
+                relationship_ensurer(
+                    group_id=group_id,
+                    sender_id=sender_id,
+                    qq_nickname=qq_nickname,
+                    group_card=group_card,
+                    now=now,
+                )
             return profile
         profile["user_id"] = sender_id
         profile["proactive_contact_enabled"] = False
@@ -552,6 +561,15 @@ class WorldbookMixin:
             scopes.append(group_id)
             del scopes[:-32]
         profile["last_observed_at"] = now
+        relationship_ensurer = getattr(self, "_ensure_group_relationship_user_profile", None)
+        if callable(relationship_ensurer):
+            relationship_ensurer(
+                group_id=group_id,
+                sender_id=sender_id,
+                qq_nickname=qq_nickname,
+                group_card=group_card,
+                now=now,
+            )
         return profile
 
     def _worldbook_group_observation_profile_by_identity(self, user_id: str) -> tuple[str, dict[str, Any]] | None:

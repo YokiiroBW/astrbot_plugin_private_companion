@@ -14,7 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from companion_interaction_expression import allowed_expression_bands, current_interaction_projection  # noqa: E402
-from relationship_ledger import normalize_relationship_mode, record_manual_relationship_change  # noqa: E402
+from relationship_ledger import (  # noqa: E402
+    is_owner_exclusive,
+    normalize_relationship_mode,
+    record_manual_relationship_change,
+    relationship_positive_score_cap,
+)
 
 
 class _Request:
@@ -73,7 +78,9 @@ def _load_update_user() -> Any:
         "deepcopy": copy.deepcopy,
         "logger": _Logger(),
         "normalize_relationship_mode": normalize_relationship_mode,
+        "is_owner_exclusive": is_owner_exclusive,
         "record_manual_relationship_change": record_manual_relationship_change,
+        "relationship_positive_score_cap": relationship_positive_score_cap,
         "request": _Request(),
         "time": time,
         "_safe_int": _safe_int,

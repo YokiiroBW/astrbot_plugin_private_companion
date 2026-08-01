@@ -32,6 +32,19 @@ NORMAL_RELATIONSHIP_MODE = "normal"
 DEFAULT_POSITIVE_DAILY_CAP = 12
 DEFAULT_EVENT_WINDOW_SECONDS = 30 * 60
 DEFAULT_DECAY_GRACE_DAYS = 3
+RELATIONSHIP_POSITIVE_STAGE_CAP_KEYS = (
+    "familiar",
+    "close",
+    "intimate",
+    "deeply_bonded",
+)
+DEFAULT_RELATIONSHIP_POSITIVE_STAGE_CAP_KEY = "deeply_bonded"
+_POSITIVE_STAGE_SCORE_MAX = {
+    "familiar": 599,
+    "close": 899,
+    "intimate": 1199,
+    "deeply_bonded": RELATIONSHIP_SCORE_MAX,
+}
 
 
 def normalize_relationship_mode(value: Any, role: Any) -> str:
@@ -48,6 +61,22 @@ def is_owner_exclusive(user: Any) -> bool:
     return normalize_relationship_mode(user.get("relationship_mode"), user.get("relationship_role")) == OWNER_EXCLUSIVE_MODE
 
 
+def normalize_relationship_positive_stage_cap_key(value: Any) -> str:
+    """Return the configured ordinary-user positive relationship ceiling."""
+    key = str(value or "").strip().lower()
+    return key if key in RELATIONSHIP_POSITIVE_STAGE_CAP_KEYS else DEFAULT_RELATIONSHIP_POSITIVE_STAGE_CAP_KEY
+
+
+def relationship_positive_score_cap(value: Any) -> int:
+    return _POSITIVE_STAGE_SCORE_MAX[normalize_relationship_positive_stage_cap_key(value)]
+
+
+def _effective_positive_stage_cap_key(user: dict[str, Any], configured: Any = None) -> str:
+    return normalize_relationship_positive_stage_cap_key(
+        configured if configured is not None else user.get("relationship_positive_stage_cap_key")
+    )
+
+
 def apply_relationship_event(
     user: Any,
     delta: Any,
@@ -59,6 +88,7 @@ def apply_relationship_event(
     event_window_seconds: int = DEFAULT_EVENT_WINDOW_SECONDS,
     positive_event_cap: int = 4,
     negative_event_cap: int = 12,
+    positive_stage_cap_key: Any = None,
 ) -> dict[str, Any]:
     """Settle one auditable relationship event into the bounded score."""
     if not isinstance(user, dict):
@@ -106,10 +136,14 @@ def apply_relationship_event(
         if applied <= 0:
             return _result(False, "positive_daily_cap", score=_score(user.get("relationship_score")))
 
+    positive_score_cap = relationship_positive_score_cap(_effective_positive_stage_cap_key(user, positive_stage_cap_key))
     after = max(RELATIONSHIP_SCORE_MIN, min(RELATIONSHIP_SCORE_MAX, before + applied))
+    if applied > 0:
+        after = min(after, positive_score_cap)
     applied = after - before
     if applied == 0:
-        return _result(False, "score_bound", score=before)
+        code = "positive_stage_cap" if requested > 0 and before >= positive_score_cap else "score_bound"
+        return _result(False, code, score=before)
     user["relationship_score"] = after
     if applied > 0:
         totals["positive"] = _bounded_int(totals.get("positive"), 0, 0, 120) + applied
@@ -128,6 +162,101 @@ def apply_relationship_event(
     if len(ledger) > 200:
         del ledger[:-200]
     return _result(True, "applied", score=after, delta=applied, entry=deepcopy(entry))
+
+
+def clamp_relationship_positive_stage_cap(
+    user: Any,
+    *,
+    cap_key: Any = None,
+    now: Any = None,
+    reason_code: Any = "relationship_positive_stage_cap_runtime_clamp",
+) -> dict[str, Any]:
+    """Clamp a normal positive score and append one auditable runtime entry."""
+    if not isinstance(user, dict):
+        return _result(False, "invalid_user")
+    key = _effective_positive_stage_cap_key(user, cap_key)
+    user["relationship_positive_stage_cap_key"] = key
+    if is_owner_exclusive(user):
+        return _result(False, "owner_exclusive_exempt", score=_score(user.get("relationship_score")))
+    before = _score(user.get("relationship_score"))
+    if before <= 0:
+        return _result(False, "non_positive_score_exempt", score=before)
+    maximum = relationship_positive_score_cap(key)
+    if before <= maximum:
+        return _result(False, "within_positive_stage_cap", score=before)
+    after = maximum
+    user["relationship_score"] = after
+    return _append_cap_audit_entry(
+        user,
+        before=before,
+        after=after,
+        now=now,
+        reason_code=reason_code,
+        metadata={"cap_key": key, "cap_max": maximum},
+    )
+
+
+def migrate_relationship_positive_stage_cap(
+    user: Any,
+    *,
+    old_cap_key: Any,
+    new_cap_key: Any,
+    now: Any = None,
+) -> dict[str, Any]:
+    """Lower an existing ordinary score proportionally exactly once per transition."""
+    if not isinstance(user, dict):
+        return _result(False, "invalid_user")
+    old_key = normalize_relationship_positive_stage_cap_key(old_cap_key)
+    new_key = normalize_relationship_positive_stage_cap_key(new_cap_key)
+    user["relationship_positive_stage_cap_key"] = new_key
+    old_max = relationship_positive_score_cap(old_key)
+    new_max = relationship_positive_score_cap(new_key)
+    # Configuration elevation begins a new future lowering generation even for
+    # an owner or currently non-positive record.  Otherwise its old marker
+    # would incorrectly suppress a later real lowering after that exemption
+    # no longer applies.
+    if new_max > old_max:
+        user.pop("relationship_positive_stage_cap_migration", None)
+        return _result(False, "positive_stage_cap_not_lowered", score=_score(user.get("relationship_score")))
+    if is_owner_exclusive(user):
+        return _result(False, "owner_exclusive_exempt", score=_score(user.get("relationship_score")))
+    before = _score(user.get("relationship_score"))
+    if before <= 0:
+        return _result(False, "non_positive_score_exempt", score=before)
+    if new_max >= old_max:
+        return _result(False, "positive_stage_cap_not_lowered", score=before)
+    transition = f"{old_key}->{new_key}"
+    marker = user.get("relationship_positive_stage_cap_migration")
+    if isinstance(marker, dict) and marker.get("transition") == transition:
+        return _result(False, "positive_stage_cap_already_migrated", score=before)
+    after = min(new_max, int(round(before / old_max * new_max)))
+    user["relationship_positive_stage_cap_migration"] = {
+        "transition": transition,
+        "old_cap_key": old_key,
+        "new_cap_key": new_key,
+        "old_cap_max": old_max,
+        "new_cap_max": new_max,
+        "migrated_at": _timestamp(now),
+    }
+    if after >= before:
+        return _result(False, "positive_stage_cap_no_score_drop", score=before)
+    user["relationship_score"] = after
+    result = _append_cap_audit_entry(
+        user,
+        before=before,
+        after=after,
+        now=now,
+        reason_code="relationship_positive_stage_cap_migration",
+        metadata={
+            "old_cap_key": old_key,
+            "new_cap_key": new_key,
+            "old_cap_max": old_max,
+            "new_cap_max": new_max,
+            "transition": transition,
+        },
+    )
+    result["code"] = "positive_stage_cap_migrated"
+    return result
 
 
 def apply_natural_relationship_decay(
@@ -255,6 +384,37 @@ def record_manual_relationship_change(
     return _result(True, "recorded", score=after_score, delta=after_score - before_score, entry=deepcopy(entry))
 
 
+def _append_cap_audit_entry(
+    user: dict[str, Any],
+    *,
+    before: int,
+    after: int,
+    now: Any,
+    reason_code: Any,
+    metadata: dict[str, Any],
+) -> dict[str, Any]:
+    ts = _timestamp(now)
+    reason = _reason(reason_code) or "relationship_positive_stage_cap_runtime_clamp"
+    ledger = user.setdefault("relationship_ledger", [])
+    if not isinstance(ledger, list):
+        ledger = []
+        user["relationship_ledger"] = ledger
+    entry = {
+        "event_key": _event_key(reason, ts, f"{reason}:{before}:{after}:{metadata}", 60),
+        "reason_code": reason,
+        "delta": after - before,
+        "score_before": before,
+        "score_after": after,
+        "created_at": ts,
+        "source": "relationship_cap",
+        **metadata,
+    }
+    ledger.append(entry)
+    if len(ledger) > 200:
+        del ledger[:-200]
+    return _result(True, reason, score=after, delta=after - before, entry=deepcopy(entry))
+
+
 def _apply_stage_hysteresis(user: dict[str, Any], before: int, candidate: int, ts: float, policy: Any, before_projection: dict[str, Any]) -> int:
     after_projection = relationship_stage_for_score(candidate, policy)
     before_index = int(before_projection.get("stage_index") or 0)
@@ -343,8 +503,12 @@ __all__ = [
     "NORMAL_RELATIONSHIP_MODE",
     "apply_natural_relationship_decay",
     "apply_relationship_event",
+    "clamp_relationship_positive_stage_cap",
     "is_owner_exclusive",
+    "migrate_relationship_positive_stage_cap",
     "normalize_relationship_mode",
+    "normalize_relationship_positive_stage_cap_key",
     "record_manual_relationship_change",
+    "relationship_positive_score_cap",
     "relationship_ledger_summary",
 ]

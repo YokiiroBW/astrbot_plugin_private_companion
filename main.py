@@ -147,7 +147,7 @@ from .plugin_identity import (
 )
 from .runtime_compat import probe_runtime_capabilities
 from .relationship_policy import normalize_relationship_stage_policy
-from .relationship_ledger import apply_relationship_event
+from .relationship_ledger import apply_relationship_event, normalize_relationship_positive_stage_cap_key
 from .companion_interaction_expression import build_expression_decision, expression_decision_prompt
 from .user_rest_gate import UserRestGateMixin
 from .busy_reply_gate import BusyReplyGateMixin
@@ -1452,6 +1452,12 @@ class PrivateCompanionPlugin(
         self.relationship_stage_policy = normalize_relationship_stage_policy(
             self._cfg_raw(c, "relationship_stage_policy", [])
         )
+        self.relationship_positive_stage_cap_key = normalize_relationship_positive_stage_cap_key(
+            self._cfg_raw(c, "relationship_positive_stage_cap_key", "deeply_bonded")
+        )
+        self.normal_interaction_band_cap = self._cfg_str(c, "normal_interaction_band_cap", "warm")
+        if self.normal_interaction_band_cap not in {"relaxed", "lively", "warm"}:
+            self.normal_interaction_band_cap = "warm"
         self.owner_exclusive_label = self._cfg_str(c, "owner_exclusive_label", "专属联结", "专属联结")
         self.owner_exclusive_tone = self._cfg_str(c, "owner_exclusive_tone", "温暖、亲近、稳定", "温暖、亲近、稳定")
         self.owner_exclusive_address_style = self._cfg_str(c, "owner_exclusive_address_style", "优先使用已确认的专属称呼", "优先使用已确认的专属称呼")
@@ -2589,6 +2595,7 @@ class PrivateCompanionPlugin(
             event_window_seconds=int(getattr(self, "relationship_event_window_minutes", 30)) * 60,
             positive_event_cap=int(getattr(self, "relationship_positive_event_cap", 4)),
             negative_event_cap=int(getattr(self, "relationship_negative_event_cap", 12)),
+            positive_stage_cap_key=getattr(self, "relationship_positive_stage_cap_key", "deeply_bonded"),
         )
         return bool(result.get("changed"))
 
@@ -3720,6 +3727,15 @@ class PrivateCompanionPlugin(
         if isinstance(candidate, dict):
             self._confirm_outbound_text_candidate(candidate)
         await self._refresh_group_conversation_after_confirmed_send(event)
+        settlement = getattr(self, "_settle_confirmed_group_relationship", None)
+        if callable(settlement):
+            try:
+                await settlement(event)
+            except Exception as exc:
+                logger.warning(
+                    "[PrivateCompanion] 群聊关系结算失败: %s",
+                    _single_line(exc, 120),
+                )
 
     @filter.on_decorating_result()
     async def suppress_group_llm_reply_block_before_send(self, event: AstrMessageEvent, *args, **kwargs):

@@ -4593,6 +4593,8 @@ Local classifier result:
             user.get("current_interaction"),
             relationship_role=role,
             relationship_mode=relationship_mode,
+            relationship_score=user.get("relationship_score"),
+            normal_interaction_band_cap=getattr(self, "normal_interaction_band_cap", "warm"),
             now=now,
         )
         inbound_intent = str(intent.get("intent") or "chat").strip().lower()
@@ -4694,6 +4696,8 @@ Local classifier result:
             },
             relationship_role=role,
             relationship_mode=relationship_mode,
+            relationship_score=user.get("relationship_score"),
+            normal_interaction_band_cap=getattr(self, "normal_interaction_band_cap", "warm"),
             now=now,
         )
         logger.info(
@@ -6198,6 +6202,8 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
             user.get("current_interaction"),
             relationship_role=role,
             relationship_mode=relationship_mode,
+            relationship_score=user.get("relationship_score"),
+            normal_interaction_band_cap=getattr(self, "normal_interaction_band_cap", "warm"),
             now=_now_ts(),
         )
         contact = user.get("contact_preference")
@@ -6217,6 +6223,7 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
                 "relationship_role": role,
                 "relationship_mode": relationship_mode,
                 "relationship_baseline": relationship_baseline,
+                "normal_interaction_band_cap": getattr(self, "normal_interaction_band_cap", "warm"),
                 "current_interaction": interaction,
                 "administrator_override": manual_override,
                 "bot_state": bot_state or {"energy": user.get("bot_energy", 70)},

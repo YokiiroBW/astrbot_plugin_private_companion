@@ -262,6 +262,22 @@
         "default": "",
         "invisible": true
       },
+      "relationship_positive_stage_cap_key": {
+        "description": "普通用户正向亲密度阶段上限",
+        "type": "string",
+        "options": ["familiar", "close", "intimate", "deeply_bonded"],
+        "labels": ["熟悉", "亲近", "亲密", "深度联结"],
+        "hint": "普通用户的正向亲密度不会超过所选阶段。下调时既有正分会按旧上限与新上限比例仅降档一次；管理员专属关系和负分不受影响。",
+        "default": "deeply_bonded"
+      },
+      "normal_interaction_band_cap": {
+        "description": "普通用户互动温度上限",
+        "type": "string",
+        "options": ["relaxed", "lively", "warm"],
+        "labels": ["放松", "活泼", "温暖"],
+        "hint": "普通用户的当前互动状态最多到这里。管理员账户与专属关系不受此温度上限影响。",
+        "default": "warm"
+      },
       "owner_exclusive_label": {
         "description": "管理员专属关系名称",
         "type": "string",

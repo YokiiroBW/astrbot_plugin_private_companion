@@ -56,6 +56,8 @@ EXPRESSION_BAND_LABELS: dict[str, str] = {
 }
 COMMON_EXPRESSION_BANDS = tuple(band.value for band in ExpressionBand if band not in _OWNER_ONLY_BANDS)
 OWNER_EXPRESSION_BANDS = tuple(band.value for band in ExpressionBand)
+NORMAL_INTERACTION_BAND_CAPS = ("relaxed", "lively", "warm")
+DEFAULT_NORMAL_INTERACTION_BAND_CAP = "warm"
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,7 @@ class ExpressionInput:
     relationship_role: str = "friend"
     relationship_mode: str = ""
     relationship_baseline: Mapping[str, Any] | None = None
+    normal_interaction_band_cap: str = DEFAULT_NORMAL_INTERACTION_BAND_CAP
     current_interaction: str = ""
     bot_state: Mapping[str, Any] | None = None
     schedule: Mapping[str, Any] | None = None
@@ -106,6 +109,7 @@ class ExpressionInput:
             "relationship_role": self.relationship_role,
             "relationship_mode": self.relationship_mode,
             "relationship_baseline": self.relationship_baseline,
+            "normal_interaction_band_cap": self.normal_interaction_band_cap,
             "current_interaction": self.current_interaction,
             "bot_state": self.bot_state,
             "schedule": self.schedule,
@@ -181,6 +185,16 @@ def _band_from_interaction(value: Any) -> ExpressionBand | None:
                 return resolved
         return None
     return _band(value)
+
+
+def normalize_normal_interaction_band_cap(value: Any) -> str:
+    cap = _text(value)
+    return cap if cap in NORMAL_INTERACTION_BAND_CAPS else DEFAULT_NORMAL_INTERACTION_BAND_CAP
+
+
+def _normal_interaction_cap_applies(*, role: str, score: int) -> bool:
+    del score
+    return role != "owner"
 
 
 def _baseline_band(score: int, *, owner_exclusive: bool = False) -> ExpressionBand:
@@ -304,6 +318,10 @@ def build_expression_decision(input_data: ExpressionInput | Mapping[str, Any] | 
         return _blocked_decision("contact_boundary", "contact_boundary", reasons)
 
     score = _bounded_int(source.get("relationship_score"), 0, -1200, 1200)
+    normal_cap = normalize_normal_interaction_band_cap(
+        source.get("normal_interaction_band_cap")
+        or _mapping(source.get("current_interaction")).get("normal_interaction_band_cap")
+    )
     relationship_baseline = _mapping(source.get("relationship_baseline"))
     band = _baseline_band(score, owner_exclusive=owner_exclusive)
     interaction_band = _band_from_interaction(source.get("current_interaction"))
@@ -323,6 +341,10 @@ def build_expression_decision(input_data: ExpressionInput | Mapping[str, Any] | 
     if band in _OWNER_ONLY_BANDS and not owner_account:
         band = ExpressionBand.WARM
         reasons.append("owner_role_required")
+    normal_cap_band = _band(normal_cap) or ExpressionBand.WARM
+    if _normal_interaction_cap_applies(role=role, score=score) and _BAND_INDEX[band] > _BAND_INDEX[normal_cap_band]:
+        band = normal_cap_band
+        reasons.append("normal_interaction_band_cap_applied")
     if contact_boundary:
         band = ExpressionBand.AVOIDANT
         reasons.append("contact_boundary_passive_reengagement")
@@ -439,16 +461,27 @@ def current_interaction_projection(
     *,
     relationship_role: Any = "friend",
     relationship_mode: Any = "normal",
+    normal_interaction_band_cap: Any = None,
+    relationship_score: Any = 0,
     now: Any = None,
 ) -> dict[str, Any]:
     """Normalize persisted and legacy interaction state for runtime/page use."""
     raw = dict(value) if isinstance(value, Mapping) else {}
     band = _band_from_interaction(raw) or ExpressionBand.RELAXED
+    role = _text(relationship_role)
+    score = _bounded_int(raw.get("relationship_score", relationship_score), 0, -1200, 1200)
+    normal_cap = normalize_normal_interaction_band_cap(
+        normal_interaction_band_cap if normal_interaction_band_cap is not None else raw.get("normal_interaction_band_cap")
+    )
     allowed = allowed_expression_bands(relationship_role, relationship_mode)
     reason_codes: list[str] = []
     if band.value not in allowed:
         band = ExpressionBand.WARM
         reason_codes.append("owner_role_required")
+    normal_cap_band = _band(normal_cap) or ExpressionBand.WARM
+    if _normal_interaction_cap_applies(role=role, score=score) and _BAND_INDEX[band] > _BAND_INDEX[normal_cap_band]:
+        band = normal_cap_band
+        reason_codes.append("normal_interaction_band_cap_applied")
     expires_at = _bounded_timestamp(raw.get("expires_at"))
     current_ts = _bounded_timestamp(now)
     manual = bool(raw.get("manual_override") or _text(raw.get("source")) == "manual")
@@ -467,6 +500,7 @@ def current_interaction_projection(
         "updated_at": _bounded_timestamp(raw.get("updated_at")),
         "expires_at": expires_at,
         "manual_override": manual,
+        "normal_interaction_band_cap": normal_cap,
         "allowed_bands": list(allowed),
         "reason_codes": reason_codes,
     }
@@ -526,10 +560,13 @@ __all__ = [
     "ExpressionBand",
     "ExpressionDecision",
     "ExpressionInput",
+    "DEFAULT_NORMAL_INTERACTION_BAND_CAP",
+    "NORMAL_INTERACTION_BAND_CAPS",
     "OWNER_EXPRESSION_BANDS",
     "allowed_expression_bands",
     "build_expression_decision",
     "current_interaction_projection",
+    "normalize_normal_interaction_band_cap",
     "expression_decision_prompt",
     "resolve_expression_decision",
 ]

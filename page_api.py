@@ -29,9 +29,14 @@ from .constants import DEFAULT_DAILY_PLAN_ITEMS, PAGE_FONT_NAMES, PAGE_THEME_NAM
 from .config_migration import _ensure_config_parent_dir
 from .diagnostic_envelope import DIAGNOSTIC_ENVELOPE_VERSION, diagnostic_test_id, normalize_diagnostic_result
 from .helpers import _flat_get, _normalize_timezone_name, _path_text, _redact_outbound_secrets, _safe_int, _set_into_config, _set_today_key_timezone, _strip_internal_message_blocks, _text_looks_garbled, _text_similarity, _today_key
-from .companion_interaction_expression import current_interaction_projection
+from .companion_interaction_expression import current_interaction_projection, normalize_normal_interaction_band_cap
 from .reference_asset_gate import ReferenceAssetGate
-from .relationship_ledger import normalize_relationship_mode, relationship_ledger_summary
+from .relationship_ledger import (
+    migrate_relationship_positive_stage_cap,
+    normalize_relationship_mode,
+    normalize_relationship_positive_stage_cap_key,
+    relationship_ledger_summary,
+)
 from .relationship_policy import (
     normalize_relationship_stage_policy,
     relationship_stage_for_score,
@@ -192,6 +197,8 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             user.get("current_interaction"),
             relationship_role=role,
             relationship_mode=relationship_mode,
+            relationship_score=user.get("relationship_score"),
+            normal_interaction_band_cap=getattr(self.plugin, "normal_interaction_band_cap", "warm"),
             now=time.time(),
         )
         expression_projection = {
@@ -9859,7 +9866,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             )
 
     def _user_summary(self, user_id: str, user: dict[str, Any]) -> dict[str, Any]:
-        last_seen = user.get("last_seen", 0)
+        last_seen = max(self._float(user.get("last_seen")), self._float(user.get("last_group_observed_at")))
         last_sent = user.get("last_sent", 0)
         user_id_text = str(user_id)
         is_qq_user = user_id_text.isdigit()
@@ -9901,8 +9908,39 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             user.get("current_interaction"),
             relationship_role=role,
             relationship_mode=relationship_mode,
+            relationship_score=user.get("relationship_score"),
+            normal_interaction_band_cap=getattr(self.plugin, "normal_interaction_band_cap", "warm"),
             now=time.time(),
         )
+        profile_sources = [
+            self._single_line(item, 40)
+            for item in (user.get("profile_sources") if isinstance(user.get("profile_sources"), list) else [])
+            if self._single_line(item, 40)
+        ]
+        group_relationship_enabled = bool(user.get("group_relationship_enabled"))
+        private_companion_enabled = bool(user.get("private_companion_enabled", user.get("enabled", True)))
+        group_observation_profile = bool(
+            group_relationship_enabled
+            and (
+                str(user.get("profile_origin") or "").startswith("group_observation")
+                or "group_observation" in profile_sources
+            )
+        )
+        created_candidates = [
+            value
+            for value in (
+                self._float(user.get("profile_created_at")),
+                self._float(user.get("group_profile_created_at")),
+                self._float(user.get("auto_profile_created_at")),
+            )
+            if value > 0
+        ]
+        profile_created_at = min(created_candidates or [0])
+        if profile_created_at <= 0:
+            profile_created_at = min(
+                [value for value in (self._float(user.get("last_seen")), self._float(user.get("last_group_observed_at"))) if value > 0]
+                or [0]
+            )
         if relationship_mode == "owner_exclusive":
             relationship_intimacy["owner_exclusive"] = {
                 "label": self._single_line(getattr(self.plugin, "owner_exclusive_label", "专属联结"), 20) or "专属联结",
@@ -9933,7 +9971,32 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "identity_label": self._single_line((platform_profile or {}).get("identity_label"), 60),
             "stable_platform_identity": bool(platform_kind in {"qq_official", "telegram"} or is_qq_user),
             "source": source,
-            "enabled": bool(user.get("enabled", True)),
+            "enabled": private_companion_enabled,
+            "private_companion_enabled": private_companion_enabled,
+            "group_relationship_enabled": group_relationship_enabled,
+            "private_memory_enabled": bool(user.get("private_memory_enabled", private_companion_enabled)),
+            "cross_group_memory_enabled": bool(user.get("cross_group_memory_enabled", False)),
+            "p4_eligible": bool(user.get("p4_eligible", not group_observation_profile or private_companion_enabled)),
+            "proactive_contact_enabled": bool(private_companion_enabled and self._int(user.get("proactive_daily_limit")) != 0),
+            "group_observation_profile": group_observation_profile,
+            "profile_kind": "group_relationship" if group_observation_profile and not private_companion_enabled else "private",
+            "profile_source": "group_observation" if group_observation_profile and "private_chat" not in profile_sources else "private_chat",
+            "profile_source_label": "群聊关系档案" if group_observation_profile and "private_chat" not in profile_sources else "用户档案",
+            "profile_origin": self._single_line(user.get("profile_origin"), 40),
+            "profile_sources": profile_sources,
+            "observation_only": False,
+            "group_observation_only": bool(group_observation_profile and not private_companion_enabled),
+            "profile_created_at": profile_created_at,
+            "profile_created": self.plugin._format_timestamp_elapsed(profile_created_at),
+            "observed_group_count": len(
+                {
+                    self._single_line(item, 80)
+                    for item in (user.get("group_observation_scope_ids") if isinstance(user.get("group_observation_scope_ids"), list) else [])
+                    if self._single_line(item, 80)
+                }
+            ),
+            "group_relationship_event_count": self._int(user.get("group_relationship_event_count")),
+            "last_group_relationship_at": self._float(user.get("last_group_relationship_at")),
             "relationship_role": role,
             "relationship_role_label": role_label,
             "nickname": user.get("nickname", ""),
@@ -13142,6 +13205,8 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "default_proactive_enabled",
             "default_proactive_daily_limit",
             "relationship_stage_policy",
+            "relationship_positive_stage_cap_key",
+            "normal_interaction_band_cap",
             "owner_exclusive_label",
             "owner_exclusive_tone",
             "owner_exclusive_address_style",
@@ -14914,7 +14979,113 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             },
         }
 
+    def _reconcile_relationship_cap_config(
+        self,
+        *,
+        old_positive_cap: Any = None,
+        new_positive_cap: Any = None,
+        old_interaction_cap: Any = None,
+        new_interaction_cap: Any = None,
+    ) -> None:
+        """Apply a cap transition once to ordinary user records and persist its audit."""
+        users = self.plugin.data.get("users") if isinstance(getattr(self.plugin, "data", None), dict) else None
+        if not isinstance(users, dict):
+            return
+        previous_positive = normalize_relationship_positive_stage_cap_key(old_positive_cap)
+        next_positive = normalize_relationship_positive_stage_cap_key(new_positive_cap)
+        previous_interaction = normalize_normal_interaction_band_cap(old_interaction_cap)
+        next_interaction = normalize_normal_interaction_band_cap(new_interaction_cap)
+        interaction_cap_lowered = {
+            "relaxed": 0,
+            "lively": 1,
+            "warm": 2,
+        }[next_interaction] < {
+            "relaxed": 0,
+            "lively": 1,
+            "warm": 2,
+        }[previous_interaction]
+        touched = False
+        for user_id, user in users.items():
+            if not isinstance(user, dict):
+                continue
+            resolved_user_id = self._single_line(user.get("user_id") or user_id, 80)
+            role = self.plugin._private_user_role(user, resolved_user_id) if hasattr(self.plugin, "_private_user_role") else str(user.get("relationship_role") or "friend")
+            mode = normalize_relationship_mode(user.get("relationship_mode"), role)
+            touched = touched or user.get("relationship_role") != role or user.get("relationship_mode") != mode
+            user["relationship_role"] = role
+            user["relationship_mode"] = mode
+            if previous_positive != next_positive:
+                stored_positive = user.get("relationship_positive_stage_cap_key")
+                result = migrate_relationship_positive_stage_cap(
+                    user,
+                    old_cap_key=previous_positive,
+                    new_cap_key=next_positive,
+                    now=time.time(),
+                )
+                touched = touched or bool(result.get("changed")) or stored_positive != user.get("relationship_positive_stage_cap_key")
+            else:
+                touched = touched or user.get("relationship_positive_stage_cap_key") != next_positive
+                user["relationship_positive_stage_cap_key"] = next_positive
+            raw_interaction = user.get("current_interaction")
+            projection = current_interaction_projection(
+                raw_interaction,
+                relationship_role=role,
+                relationship_mode=mode,
+                relationship_score=user.get("relationship_score"),
+                normal_interaction_band_cap=next_interaction,
+                now=time.time(),
+            )
+            raw_for_persistence = dict(raw_interaction) if isinstance(raw_interaction, dict) else {}
+            projection_for_persistence = dict(projection)
+            raw_for_persistence.pop("reason_codes", None)
+            projection_for_persistence.pop("reason_codes", None)
+            interaction_band_lowered = (
+                interaction_cap_lowered
+                and isinstance(raw_interaction, dict)
+                and projection.get("expression_band") != raw_interaction.get("expression_band")
+                and "normal_interaction_band_cap_applied" in projection.get("reason_codes", [])
+            )
+            if interaction_band_lowered:
+                projection["source"] = "administrator_interaction_cap_migration"
+                projection["reason"] = "administrator_interaction_cap_migration"
+                projection["updated_at"] = time.time()
+                projection_for_persistence = dict(projection)
+                projection_for_persistence.pop("reason_codes", None)
+            if projection_for_persistence != raw_for_persistence:
+                user["current_interaction"] = projection
+                touched = True
+            touched = touched or user.get("normal_interaction_band_cap") != next_interaction
+            user["normal_interaction_band_cap"] = next_interaction
+        if touched:
+            saver = getattr(self.plugin, "_save_data_sync", None)
+            if callable(saver):
+                saver()
+
     def _apply_config_value(self, key: str, value: Any, overrides: dict[str, Any] | None = None) -> None:
+        if key == "relationship_positive_stage_cap_key":
+            old_value = getattr(self.plugin, key, "deeply_bonded")
+            normalized = normalize_relationship_positive_stage_cap_key(value)
+            self._set_config_value(key, normalized)
+            self.plugin.relationship_positive_stage_cap_key = normalized
+            self._reconcile_relationship_cap_config(
+                old_positive_cap=old_value,
+                new_positive_cap=normalized,
+                old_interaction_cap=getattr(self.plugin, "normal_interaction_band_cap", "warm"),
+                new_interaction_cap=getattr(self.plugin, "normal_interaction_band_cap", "warm"),
+            )
+            return
+        if key == "normal_interaction_band_cap":
+            old_value = getattr(self.plugin, key, "warm")
+            normalized = normalize_normal_interaction_band_cap(value)
+            self._set_config_value(key, normalized)
+            self.plugin.normal_interaction_band_cap = normalized
+            self._reconcile_relationship_cap_config(
+                old_positive_cap=getattr(self.plugin, "relationship_positive_stage_cap_key", "deeply_bonded"),
+                new_positive_cap=getattr(self.plugin, "relationship_positive_stage_cap_key", "deeply_bonded"),
+                old_interaction_cap=old_value,
+                new_interaction_cap=normalized,
+            )
+            return
         self._set_config_value(key, value)
         if key == "relationship_stage_policy":
             self.plugin.relationship_stage_policy = normalize_relationship_stage_policy(value)
@@ -15718,6 +15889,8 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "default_proactive_enabled",
             "default_proactive_daily_limit",
             "relationship_stage_policy",
+            "relationship_positive_stage_cap_key",
+            "normal_interaction_band_cap",
             "owner_exclusive_label",
             "owner_exclusive_tone",
             "owner_exclusive_address_style",
@@ -16129,6 +16302,10 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
     def _normalize_setting_value(self, key: str, value: Any) -> Any:
         if key == "relationship_stage_policy":
             return relationship_stage_policy_json(value)
+        if key == "relationship_positive_stage_cap_key":
+            return normalize_relationship_positive_stage_cap_key(value)
+        if key == "normal_interaction_band_cap":
+            return normalize_normal_interaction_band_cap(value)
         if key in self._schema_bool_keys():
             return self._normalize_bool_value(value)
         if key == "auto_profile_platforms":

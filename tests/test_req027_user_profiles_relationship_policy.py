@@ -10,6 +10,9 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 import unittest
 
+from companion_interaction_expression import normalize_normal_interaction_band_cap
+from relationship_ledger import clamp_relationship_positive_stage_cap
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -80,6 +83,8 @@ CORE_METHODS = _load_class_methods(
         "_now_ts": lambda: 123.0,
         "RELATIONSHIP_SCORE_MIN": -1200,
         "RELATIONSHIP_SCORE_MAX": 1200,
+        "clamp_relationship_positive_stage_cap": clamp_relationship_positive_stage_cap,
+        "normalize_normal_interaction_band_cap": normalize_normal_interaction_band_cap,
     },
 )
 

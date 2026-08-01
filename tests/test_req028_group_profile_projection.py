@@ -140,6 +140,30 @@ class _GroupHost:
     def _update_group_atmosphere(self, _group: dict[str, Any]) -> None:
         return None
 
+    def _ensure_group_relationship_user_profile(self, *, group_id: str, sender_id: str, qq_nickname: str = "", group_card: str = "", now: float | None = None) -> tuple[dict[str, Any], bool]:
+        users = self.data.setdefault("users", {})
+        created = sender_id not in users
+        user = users.setdefault(
+            sender_id,
+            {
+                "nickname": qq_nickname or group_card or sender_id,
+                "enabled": False,
+                "private_companion_enabled": False,
+                "group_relationship_enabled": True,
+                "private_memory_enabled": False,
+                "cross_group_memory_enabled": False,
+                "p4_eligible": False,
+                "relationship_role": "friend",
+                "relationship_mode": "normal",
+                "relationship_score": 0,
+                "group_observation_scope_ids": [],
+            },
+        )
+        if group_id not in user["group_observation_scope_ids"]:
+            user["group_observation_scope_ids"].append(group_id)
+        user["last_group_observed_at"] = now or 123.0
+        return user, created
+
 
 for _name, _method in {**WORLDBOOK_METHODS, **GROUP_METHODS}.items():
     setattr(_GroupHost, _name, _method)
@@ -180,8 +204,22 @@ class _PageHost:
             "user_id": user_id,
             "display_name": user.get("nickname", user_id),
             "platform_group": "qq",
-            "last_seen_ts": user.get("last_seen", 0),
+            "last_seen_ts": user.get("last_seen", user.get("last_group_observed_at", 0)),
+            "observation_only": False,
+            "group_observation_profile": bool(user.get("group_relationship_enabled")),
+            "group_relationship_enabled": bool(user.get("group_relationship_enabled")),
+            "private_companion_enabled": bool(user.get("enabled", False)),
+            "proactive_contact_enabled": False,
+            "private_memory_enabled": bool(user.get("private_memory_enabled", False)),
+            "cross_group_memory_enabled": bool(user.get("cross_group_memory_enabled", False)),
+            "p4_eligible": bool(user.get("p4_eligible", False)),
+            "relationship_stage": "初识",
+            "current_interaction": user.get("current_interaction", {}),
         }
+
+    @staticmethod
+    def _relationship_panel(_user_id: str, user: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        return {"current_interaction": user.get("current_interaction", {}), "expression_decision": {}}
 
     @staticmethod
     def _normalize_important_memories(_value: Any) -> list[dict[str, Any]]:
@@ -220,7 +258,9 @@ class GroupProfileProjectionTests(unittest.TestCase):
 
         profile = host.data["worldbook_member_profiles"]["10001"]
         self.assertTrue(profile["observation_only"])
-        self.assertNotIn("users", host.data)
+        self.assertIn("10001", host.data["users"])
+        self.assertTrue(host.data["users"]["10001"]["group_relationship_enabled"])
+        self.assertFalse(host.data["users"]["10001"]["private_companion_enabled"])
         self.assertEqual({"group-a", "group-b"}, set(profile["group_observation_scope_ids"]))
         self.assertEqual(1, host.data["group_observation_profile_projection_stats"]["counts"]["created"])
         self.assertEqual(1, host.data["group_observation_profile_projection_stats"]["counts"]["updated"])
@@ -253,7 +293,7 @@ class GroupProfileProjectionTests(unittest.TestCase):
         self.assertEqual("failed", host.data["group_observation_profile_projection_stats"]["last_result_code"])
         self.assertEqual(1, len(group["recent_messages"]))
 
-    def test_user_page_dto_is_read_only_qq_group_observation_without_private_capabilities(self) -> None:
+    def test_user_page_dto_is_full_group_relationship_profile_without_private_capabilities(self) -> None:
         data = {
             "worldbook_member_profiles": {
                 "10001": {
@@ -278,7 +318,9 @@ class GroupProfileProjectionTests(unittest.TestCase):
 
         self.assertEqual("qq", detail["platform_group"])
         self.assertEqual("group_observation", detail["profile_source"])
-        self.assertTrue(detail["observation_only"])
+        self.assertFalse(detail["observation_only"])
+        self.assertTrue(detail["group_observation_profile"])
+        self.assertTrue(detail["group_relationship_enabled"])
         self.assertEqual(2, detail["observed_group_count"])
         self.assertFalse(detail["proactive_contact_enabled"])
         self.assertFalse(detail["private_memory_enabled"])
@@ -312,7 +354,8 @@ class GroupProfileProjectionTests(unittest.TestCase):
         self.assertEqual(1, result["private_total"])
         self.assertEqual(1, result["observation_total"])
         observed = next(item for item in result["items"] if item["user_id"] == "10001")
-        self.assertTrue(observed["observation_only"])
+        self.assertFalse(observed["observation_only"])
+        self.assertTrue(observed["group_observation_profile"])
         self.assertEqual("group_observation", observed["profile_source"])
         self.assertEqual({"20002"}, set(data["users"]))
 
