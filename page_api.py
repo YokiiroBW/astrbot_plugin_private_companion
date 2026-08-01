@@ -30,6 +30,11 @@ from .config_migration import _ensure_config_parent_dir
 from .diagnostic_envelope import DIAGNOSTIC_ENVELOPE_VERSION, diagnostic_test_id, normalize_diagnostic_result
 from .helpers import _flat_get, _normalize_timezone_name, _path_text, _redact_outbound_secrets, _safe_int, _set_into_config, _set_today_key_timezone, _strip_internal_message_blocks, _text_looks_garbled, _text_similarity, _today_key
 from .reference_asset_gate import ReferenceAssetGate
+from .relationship_policy import (
+    normalize_relationship_stage_policy,
+    relationship_stage_for_score,
+    relationship_stage_policy_json,
+)
 from .page_api_qzone import PrivateCompanionPageApiQzoneMixin
 from .page_api_users_groups import PrivateCompanionPageApiUsersGroupsMixin
 from .planning import evaluate_daily_plan_quality, generate_daily_plan, generate_detail_enhancement
@@ -131,34 +136,14 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         self.plugin = plugin
         self._schema_key_index_cache: dict[str, Any] | None = None
 
-    @staticmethod
-    def _relationship_intimacy_projection(value: int) -> dict[str, Any]:
+    def _relationship_intimacy_projection(self, value: int) -> dict[str, Any]:
         """Return the admin-facing phase for the legacy companion baseline only."""
-        score = max(-1200, min(1200, int(value)))
-        if score <= -801:
-            phase_key, phase_label = "deeply_distant", "极度疏离"
-        elif score <= -401:
-            phase_key, phase_label = "strongly_distant", "强烈疏离"
-        elif score < 0:
-            phase_key, phase_label = "distant", "疏离"
-        elif score <= 199:
-            phase_key, phase_label = "acquaintance", "初识"
-        elif score <= 599:
-            phase_key, phase_label = "familiar", "熟悉"
-        elif score <= 899:
-            phase_key, phase_label = "close", "亲近"
-        elif score < 1200:
-            phase_key, phase_label = "intimate", "亲密"
-        else:
-            phase_key, phase_label = "deeply_bonded", "深度联结"
-        return {
-            "value": score,
-            "band": phase_label,
-            "phase": {"key": phase_key, "label": phase_label},
-            "min": -1200,
-            "max": 1200,
-            "trend": "unknown",
-        }
+        policy = (
+            getattr(self.plugin, "relationship_stage_policy", None)
+            if bool(getattr(self.plugin, "enable_custom_relationship_stage_policy", False))
+            else None
+        )
+        return relationship_stage_for_score(value, policy)
 
     @staticmethod
     def _p4_page_status_projection() -> dict[str, Any]:
@@ -2125,8 +2110,8 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "TTS 配置已开但 provider 不可用": "tts.provider_unavailable",
             "TTS 强化已开但会话 TTS 未启用": "tts.provider_unavailable",
             "TTS 强化开启但合成 provider 不可用": "tts.provider_unavailable",
-            "暂无启用的私聊对象": "proactive.no_enabled_users",
-            "主动消息没有私聊对象": "proactive.no_enabled_users",
+            "暂无启用的用户": "proactive.no_enabled_users",
+            "主动消息没有用户": "proactive.no_enabled_users",
             "私聊主动已关闭": "proactive.daily_limit_zero",
             "私聊主动总额度为 0": "proactive.daily_limit_zero",
             "Token 软限额正在暂缓后台任务": "token.soft_limit_active",
@@ -3574,12 +3559,12 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             users = deepcopy(self.plugin.data.get("users") if isinstance(self.plugin.data.get("users"), dict) else {})
         target_user_id, target_user = self._preferred_proactive_test_user(users, target_user_id)
         if not target_user_id or not target_user:
-            add_step("目标会话", "error", "没有找到已启用且带私聊会话的私聊对象")
+            add_step("目标会话", "error", "没有找到已启用且带私聊会话的用户")
             return {
                 "ok": False,
                 "title": "主动消息链路测试",
                 "steps": steps,
-                "error": "没有找到可用于测试的私聊对象",
+                "error": "没有找到可用于测试的用户",
             }
         stored_umo = self._single_line(target_user.get("umo"), 180)
         route_resolver = getattr(self.plugin, "_private_delivery_umo_for_user_id", None)
@@ -3672,14 +3657,14 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         async with self.plugin._data_lock:
             current = self.plugin._get_user(target_user_id)
             if not isinstance(current, dict) or not current.get("enabled", True):
-                add_step("临时任务", "error", "目标私聊对象未启用")
+                add_step("临时任务", "error", "目标用户未启用")
                 return {
                     "ok": False,
                     "title": "主动消息链路测试",
                     "user_id": target_user_id,
                     "umo": umo,
                     "steps": steps,
-                    "error": "目标私聊对象未启用",
+                    "error": "目标用户未启用",
                 }
             if current.get("proactive_sending"):
                 add_step("临时任务", "error", "该用户已有主动发送正在进行")
@@ -5348,13 +5333,13 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         daily_limit = self._int(getattr(self.plugin, "max_daily_messages", 0))
         budget = token_stats.get("budget", {})
         if not enabled_users:
-            add("warn", "主动消息没有私聊对象", "当前没有启用的私聊对象，主动消息不会有目标。", "到私聊页新增或启用对象", "private", "proactive.no_enabled_users")
+            add("warn", "主动消息没有用户", "当前没有启用的用户，主动消息不会有目标。", "到用户页新增或启用用户", "private", "proactive.no_enabled_users")
         elif daily_limit <= 0:
             add("warn", "私聊主动总额度为 0", "每日主动上限为 0 时，主动念头、候选、主动行为生成与发送均已停止。", "到模块配置调高每日主动上限", "modules", "proactive.daily_limit_zero")
         elif not runtime.get("healthy"):
             add("warn", "主动循环心跳不新鲜", runtime.get("last_tick_error") or "最近没有检测到主动循环心跳。", "查看主动页的循环状态", "proactive", "proactive.loop_stale")
         else:
-            add("ok", "主动循环可运行", f"启用对象 {len(enabled_users)} 个，最近心跳 {runtime.get('last_tick_started') or '-'}。", "", "proactive")
+            add("ok", "主动循环可运行", f"启用用户 {len(enabled_users)} 个，最近心跳 {runtime.get('last_tick_started') or '-'}。", "", "proactive")
 
         if budget.get("exceeded"):
             add("error", "今日 Token 硬限额已耗尽", f"今日已用 {budget.get('used')}，硬限额 {budget.get('limit')}。", "调高每日 Token 限额或等待明日重置", "tokens")
@@ -9840,7 +9825,15 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         elif platform_kind == "qq_official":
             display_name = nickname if nickname and nickname not in generic_names else f"QQ 官方 · {user_id_text[:8]}"
         else:
-            display_name = f"临时会话 · {user_id_text[:8]}"
+            platform_label = self._single_line((platform_profile or {}).get("label"), 40) or "其他平台"
+            display_name = nickname if nickname and nickname not in generic_names else f"{platform_label} · {user_id_text[:8]}"
+        platform_group = (
+            "qq"
+            if platform_kind in {"onebot", "qq_official"}
+            else "telegram"
+            if platform_kind == "telegram"
+            else "web_other"
+        )
         relationship_stage = ""
         rel_state = user.get("relationship_state") if isinstance(user.get("relationship_state"), dict) else {}
         if isinstance(rel_state, dict):
@@ -9880,9 +9873,10 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "display_name": display_name,
             "is_qq_user": is_qq_user,
             "platform_kind": platform_kind,
+            "platform_group": platform_group,
             "platform_label": self._single_line((platform_profile or {}).get("label"), 60),
             "identity_label": self._single_line((platform_profile or {}).get("identity_label"), 60),
-            "stable_platform_identity": bool(platform_kind == "qq_official" or is_qq_user),
+            "stable_platform_identity": bool(platform_kind in {"qq_official", "telegram"} or is_qq_user),
             "source": source,
             "enabled": bool(user.get("enabled", True)),
             "relationship_role": role,
@@ -11728,6 +11722,8 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
     def _feature_flags(self) -> dict[str, bool]:
         keys = [
             "enable_proactive_only_mode",
+            "enable_auto_user_profile_creation",
+            "enable_custom_relationship_stage_policy",
             "enable_proactive_chat_integration",
             "enable_mai_style_integration",
             "enable_companion_memory",
@@ -12315,7 +12311,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
     @staticmethod
     def _migration_section_label(key: str) -> str:
         return {
-            "users": "私聊对象资料",
+            "users": "用户档案资料",
             "groups": "群聊观测资料",
             "worldbook_entries": "关系网原始条目",
             "worldbook_member_profiles": "关系网成员资料",
@@ -13041,6 +13037,14 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "enable_almanac_perception",
             "default_nickname",
             "default_style",
+            "auto_enable_companion_for_new_users",
+            "auto_profile_platforms",
+            "default_nickname_strategy",
+            "default_relationship_role",
+            "default_relationship_score",
+            "default_proactive_enabled",
+            "default_proactive_daily_limit",
+            "relationship_stage_policy",
             "reply_style_prompt",
             "enable_persona_voice_channels",
             "persona_conversation_voice_prompt",
@@ -13443,6 +13447,9 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             if key not in keys and key not in provider_keys:
                 keys.append(key)
         values = {key: getattr(self.plugin, key, self._config_get(key)) for key in keys}
+        values["relationship_stage_policy"] = normalize_relationship_stage_policy(
+            getattr(self.plugin, "relationship_stage_policy", None)
+        )
         for key in self._schema_bool_keys():
             if key not in values:
                 continue
@@ -14153,9 +14160,9 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             )
 
         if enabled_users:
-            add("ok", "私聊对象已就绪", f"已启用 {enabled_users} 个私聊对象")
+            add("ok", "用户已就绪", f"已启用 {enabled_users} 个用户")
         else:
-            add("warn", "暂无启用的私聊对象", "私聊主动陪伴没有明确目标", "在私聊页新增对象或配置 target_user_ids", "proactive.no_enabled_users")
+            add("warn", "暂无启用的用户", "私聊主动陪伴没有明确目标", "在用户页新增用户或配置 target_user_ids", "proactive.no_enabled_users")
 
         max_daily = int(getattr(self.plugin, "max_daily_messages", 0) or 0)
         effective_max_daily = max_daily
@@ -14205,7 +14212,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             add("info", "每日 Token 软限额已关闭", "功能全开时后台任务会按各自开关正常运行")
 
         if features.get("enable_companion_memory"):
-            add("ok", "私聊长期画像已启用", "按私聊对象整理偏好、边界、关系线索和重要事实")
+            add("ok", "私聊长期画像已启用", "按用户整理偏好、边界、关系线索和重要事实")
         else:
             add("info", "私聊长期画像已关闭", "不会新增私聊长期画像，已有资料仍可管理")
         if features.get("enable_expression_learning"):
@@ -14800,6 +14807,9 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
 
     def _apply_config_value(self, key: str, value: Any, overrides: dict[str, Any] | None = None) -> None:
         self._set_config_value(key, value)
+        if key == "relationship_stage_policy":
+            self.plugin.relationship_stage_policy = normalize_relationship_stage_policy(value)
+            return
         if key == "external_image_api_endpoints":
             normalizer = getattr(self.plugin, "_normalize_external_image_api_endpoints", None)
             endpoints = normalizer(value) if callable(normalizer) else (value if isinstance(value, list) else [])
@@ -15389,6 +15399,8 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
     def _allowed_feature_keys(self) -> set[str]:
         return {
             "enable_proactive_only_mode",
+            "enable_auto_user_profile_creation",
+            "enable_custom_relationship_stage_policy",
             "enable_mai_style_integration",
             "enable_companion_memory",
             "enable_expression_learning",
@@ -15588,6 +15600,14 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "enable_almanac_perception",
             "default_nickname",
             "default_style",
+            "auto_enable_companion_for_new_users",
+            "auto_profile_platforms",
+            "default_nickname_strategy",
+            "default_relationship_role",
+            "default_relationship_score",
+            "default_proactive_enabled",
+            "default_proactive_daily_limit",
+            "relationship_stage_policy",
             "reply_style_prompt",
             "enable_persona_voice_channels",
             "persona_conversation_voice_prompt",
@@ -15985,8 +16005,44 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         return keys
 
     def _normalize_setting_value(self, key: str, value: Any) -> Any:
+        if key == "relationship_stage_policy":
+            return relationship_stage_policy_json(value)
         if key in self._schema_bool_keys():
             return self._normalize_bool_value(value)
+        if key == "auto_profile_platforms":
+            if isinstance(value, str):
+                raw_items = re.split(r"[\s,，、;；]+", value)
+            elif isinstance(value, (list, tuple, set)):
+                raw_items = list(value)
+            else:
+                raw_items = []
+            aliases = {
+                "aiocqhttp": "onebot",
+                "napcat": "onebot",
+                "qq": "onebot",
+                "qqofficial": "qq_official",
+                "qqbot": "qq_official",
+                "telegram_bot": "telegram",
+                "telegrambot": "telegram",
+                "tg": "telegram",
+            }
+            allowed = {"onebot", "qq_official", "telegram", "webchat", "generic"}
+            normalized: list[str] = []
+            for item in raw_items:
+                text = str(item or "").strip().lower().replace("-", "_").replace(" ", "")
+                text = aliases.get(text, text)
+                if text in allowed and text not in normalized:
+                    normalized.append(text)
+            return normalized or ["onebot", "qq_official", "telegram", "webchat", "generic"]
+        if key == "default_nickname_strategy":
+            text = str(value or "platform_display_name").strip().lower()
+            return text if text in {"platform_display_name", "fixed", "user_id"} else "platform_display_name"
+        if key == "default_relationship_role":
+            return "friend"
+        if key == "default_relationship_score":
+            return self._int(value, 0, -1200, 1200)
+        if key == "default_proactive_daily_limit":
+            return self._int(value, 0, 0, 30)
         expression_modes = {
             "expression_private_learning_source_mode": ({"owner", "selected", "all"}, "owner"),
             "expression_group_learning_source_mode": ({"disabled", "selected", "all"}, "disabled"),

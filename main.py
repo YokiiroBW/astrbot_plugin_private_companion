@@ -148,6 +148,7 @@ from .plugin_identity import (
     plugin_identity_snapshot,
 )
 from .runtime_compat import probe_runtime_capabilities
+from .relationship_policy import normalize_relationship_stage_policy
 from .user_rest_gate import UserRestGateMixin
 from .busy_reply_gate import BusyReplyGateMixin
 from .memory_companion_adapter import MemoryCompanionAdapterMixin
@@ -1426,6 +1427,28 @@ class PrivateCompanionPlugin(
             self.worldview_adaptation_mode = "auto"
         self.worldview_adaptation_prompt = self._cfg_str(c, "worldview_adaptation_prompt", "")
         self.default_nickname = self._cfg_str(c, "default_nickname", "你", "你")
+        self.enable_auto_user_profile_creation = self._cfg_bool(c, "enable_auto_user_profile_creation", True)
+        self.auto_enable_companion_for_new_users = self._cfg_bool(c, "auto_enable_companion_for_new_users", False)
+        self.auto_profile_platforms = self._cfg_raw(
+            c,
+            "auto_profile_platforms",
+            ["onebot", "qq_official", "telegram", "webchat", "generic"],
+        )
+        self.default_nickname_strategy = self._cfg_str(c, "default_nickname_strategy", "platform_display_name")
+        if self.default_nickname_strategy not in {"platform_display_name", "fixed", "user_id"}:
+            self.default_nickname_strategy = "platform_display_name"
+        self.default_relationship_role = "friend"
+        self.default_relationship_score = self._cfg_int(c, "default_relationship_score", 0, -1200, 1200)
+        self.default_proactive_enabled = self._cfg_bool(c, "default_proactive_enabled", False)
+        self.default_proactive_daily_limit = self._cfg_int(c, "default_proactive_daily_limit", 0, 0, 30)
+        self.enable_custom_relationship_stage_policy = self._cfg_bool(
+            c,
+            "enable_custom_relationship_stage_policy",
+            False,
+        )
+        self.relationship_stage_policy = normalize_relationship_stage_policy(
+            self._cfg_raw(c, "relationship_stage_policy", [])
+        )
         self.require_private_opt_in = self._cfg_bool(c, "require_private_opt_in", True)
         self.target_user_ids = self._cfg_raw(c, "target_user_ids", [])
         self.private_user_aliases = self._parse_private_user_aliases(self._cfg_raw(c, "private_user_aliases", ""))
@@ -11865,6 +11888,20 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             return
         if self._message_debounce_command_text(event, text):
             return
+        async with self._data_lock:
+            _, auto_profile_created = self._ensure_auto_private_user_profile(
+                event,
+                user_id=user_id,
+                sender_display_name=sender_display_name,
+                now=received_ts,
+            )
+        if auto_profile_created:
+            logger.info(
+                "[PrivateCompanion] 已建立最小用户档案: user=%s platform=%s auto_enabled=%s",
+                _single_line(self._canonical_private_user_id(user_id), 80),
+                _single_line(self._platform_kind_for_event(event), 40),
+                bool(getattr(self, "auto_enable_companion_for_new_users", False)),
+            )
         existing_reply_preview = self._event_existing_reply_result_preview(event)
         if existing_reply_preview:
             preview_user_id = self._canonical_private_user_id(user_id)

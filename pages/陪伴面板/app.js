@@ -28,6 +28,7 @@ const state = {
   memoFilter: "active",
   memoEditorId: "",
   selectedUserId: "",
+  userPlatformCollapsed: {},
   learningSection: "expressions",
   expressionWorkspaceView: "library",
   selectedExpressionReviewRuleId: "",
@@ -1014,6 +1015,8 @@ const providerGroupByKey = providerGroups.reduce((acc, group) => {
 
 const featureMeta = {
   enable_proactive_only_mode: ["仅保留主动能力", "只让本插件负责主动私聊调度、生成和发送；普通私聊/群聊放行给默认主链或其他插件。"],
+  enable_auto_user_profile_creation: ["新用户默认档案", "首次真实私聊先建立最小用户档案；是否由本插件接管回复、是否允许主动关心分别配置。"],
+  enable_custom_relationship_stage_policy: ["亲密度阶段策略", "保留固定八阶段和分数范围，配置每一阶段的标签、语气、称呼尺度与软行为上限。"],
   enable_mai_style_integration: ["私聊互动策略", "把相处分寸、偏好和本轮接话方式注入回复。"],
   enable_companion_memory: ["长期画像", "沉淀用户偏好、边界、关系线索和可复用事实。"],
   enable_expression_learning: ["表达方式学习", "从选定私聊或群聊提取抽象表达特征，并按范围用于私聊被动、私聊主动和群聊回复。"],
@@ -1094,9 +1097,9 @@ const featureMeta = {
   enable_group_relationship_graph: ["群友互动图", "记录成员之间近期谁常互相接话、玩梗或争论。"],
   enable_group_privacy_guard: ["群隐私保护", "保护私聊信息。"],
   enable_worldbook_member_recognition: ["群聊关系网", "以 QQ 号确认稳定身份，关系备注和重要记忆都放在这里。"],
-  enable_cross_user_memory_bridge: ["跨用户记忆", "主要用户可查询 Bot 与其他用户/群聊的近期互动摘要；只读，不发送消息。"],
+  enable_cross_user_memory_bridge: ["跨用户互动摘要查询", "主要用户可查询 Bot 与其他用户/群聊的近期互动摘要；只读，不发送消息。"],
   enable_atrelay_tools: ["跨群转述", "查询群成员、按关系网解析 @ 对象，并转述到群聊或私聊。"],
-  enable_livingmemory_integration: ["外部记忆插件协同", "统一接入已适配的外部长期记忆插件；当前支持“我会牢牢记住你”/MemoryCompanion 与 LivingMemory。"],
+  enable_livingmemory_integration: ["记忆插件协同", "统一接入已适配的外部长期记忆插件；当前支持“我会牢牢记住你”/MemoryCompanion 与 LivingMemory。"],
   enable_bilibili_integration: ["B站 AI Bot 联动", "读取 B站 AI Bot 观看日志，并在合适节点私聊分享。"],
   enable_bilibili_boredom_watch: ["无聊刷 B 站", "空档看视频。"],
   enable_news_integration: ["新闻阅读", "低频读取 RSS/Atom 新闻源，形成近期见闻和主动分享素材。"],
@@ -1139,6 +1142,14 @@ const featurePublicKeyAliases = {
 
 const featureGroups = [
   {
+    title: "用户与关系",
+    note: "新用户建档默认值与唯一可见的陪伴亲密度阶段策略。",
+    keys: [
+      "enable_auto_user_profile_creation",
+      "enable_custom_relationship_stage_policy",
+    ],
+  },
+  {
     title: "通用能力",
     note: "私聊、群聊和主动链路都会参考的状态、媒介、表达学习、收口与发送能力。",
     keys: [
@@ -1179,7 +1190,7 @@ const featureGroups = [
   },
   {
     title: "群聊功能",
-    note: "按要解决的问题找开关：启用范围、续话、读空气、合并、理解、安全、唤醒、学习、复读、转述和跨用户记忆。",
+    note: "按要解决的问题找开关：启用范围、续话、读空气、合并、理解、安全、唤醒、学习、复读、转述和跨用户互动摘要。",
     keys: [
       "enable_group_companion",
       "enable_group_member_safety",
@@ -1438,9 +1449,18 @@ const safeFeatureKeys = [
 ];
 
 const configLabels = {
-  enabled_user_count: "启用私聊对象",
-  user_count: "私聊对象总数",
-  require_opt_in: "是否需要私聊确认",
+  enabled_user_count: "启用用户",
+  user_count: "用户总数",
+  require_opt_in: "是否需要用户确认",
+  auto_enable_companion_for_new_users: "自动启用新用户陪伴",
+  auto_profile_platforms: "自动建档平台",
+  default_nickname_strategy: "默认称呼来源",
+  default_nickname: "默认称呼",
+  default_relationship_role: "默认关系角色",
+  default_relationship_score: "默认亲密度",
+  default_proactive_enabled: "允许新用户主动关心",
+  default_proactive_daily_limit: "新用户每日主动上限",
+  relationship_stage_policy: "八阶段策略",
   default_style: "默认语气",
   reply_style_prompt: "回复风格提示词",
   enable_persona_voice_channels: "启用分通道人格风格",
@@ -1980,6 +2000,16 @@ const configLabels = {
 };
 
 const configDescriptions = {
+  auto_enable_companion_for_new_users: "建档与接管分离。关闭时仍建立可见档案，但继续放行 AstrBot 默认主链；开启后才由本插件接管普通回复。",
+  auto_profile_platforms: "每行一个规范平台类型：onebot、qq_official、telegram、webchat、generic。未知平台不会被猜成 QQ。",
+  default_nickname_strategy: "优先使用平台显示名、固定称呼或用户 ID；平台显示名不可用时回退到默认称呼。",
+  default_nickname: "平台显示名不可用或选择固定称呼时使用；不改变用户身份。",
+  default_style: "新用户基础语气。单用户设置和当前亲密度阶段策略优先于此默认值。",
+  default_relationship_role: "自动档案固定为普通用户 / 朋友，不允许由默认配置成为主要用户。",
+  default_relationship_score: "只影响之后自动创建的档案，不重写既有用户，范围 -1200 到 1200。",
+  default_proactive_enabled: "默认关闭。只有自动启用陪伴时才可能允许主动关心。",
+  default_proactive_daily_limit: "新用户每天最多主动关心次数；未自动启用陪伴时强制为 0。",
+  relationship_stage_policy: "固定八阶段键与阈值，只编辑显示、语气、称呼尺度和软行为，不能授予权限或绕过 P4。",
   enable_proactive_only_mode: "开启后，本插件只保留主动私聊的日程、主动生成和发送链路；普通私聊、群聊消息不会再被本插件做状态/TTS/图片/转发/群聊上下文注入，也不会触发本插件的被动回复增强，但不会阻止 AstrBot 默认回复或其他插件处理。用户回复主动消息时仍会被轻量记为已回应。适合只想使用主动陪伴、或担心本插件被动链路误接管/误识别的场景。",
   enable_llm_proactive_message: "开启后，主动调度只负责挑选动机和时机，真正文本会调用 AstrBot 人格生成；关闭时回退为本地模板，更省但更机械。",
   enable_proactive_chat_integration: "检测到 Proactive Chat 时自动建立深度运行时联动：生成前检查两套调度是否撞车，并注入当前关系、状态、时机和已审核表达；生成后统一复核；平台发送无异常返回后才结算成功。不会修改对方插件文件或配置，也不会新建第二套定时任务。版本不兼容时自动降级为发送前装饰联动。",
@@ -2132,12 +2162,12 @@ const configDescriptions = {
   TROUBLESHOOTING_PROVIDER_ID: "用于“陪伴 答疑”的插件专家问答和排障中心模型复核。建议使用能阅读长上下文、理解代码和配置关系的模型；留空时快速配置使用复杂推理模型。",
   proactive_intensity_preset: "默认关闭，完全沿用手动参数。开启后只在运行态调整私聊主动、群聊唤醒和插话的有效频率，并会在排障页显示当前预设；最高档不限制每日主动次数和每日群聊插话次数，不再替用户节省主动成本，会忽略 Token 软限额降载，但不会绕过免打扰、休息、用户拒绝、隐私和每日 Token 硬限额。",
   idle_minutes: "用户多久没有活跃后，才被视为适合主动触达或分享的空闲状态。",
-  min_interval_minutes: "同一私聊对象两次主动消息之间的最小间隔，避免频繁打扰。",
+  min_interval_minutes: "同一用户两次主动消息之间的最小间隔，避免频繁打扰。",
   proactive_unanswered_slowdown_start: "用户连续几次不回应 Bot 主动消息后，开始自动降低主动频率。",
   proactive_unanswered_max_interval_multiplier: "连续未回应时，最小主动间隔最多放大到多少倍。",
   friend_unanswered_max_cooldown_hours: "次要用户持续未回应时，主动消息最长可延后到多少小时内再尝试。",
   timer_pre_silence_minutes: "已有聊天临时预约时，距离预约时间不足该分钟数会暂停普通主动、链式追问和未回复补一句，避免抢在官方定时计划前打扰。若预约文本带有休息/睡觉/起床语义，会从预约创建起静默到到点。",
-  max_daily_messages: "每个私聊对象每天最多收到多少条插件主动消息。",
+  max_daily_messages: "每个用户每天最多收到多少条插件主动消息。",
   passive_topic_memory_hours: "记录最近被动回复主题的时间窗口，用来判断短时间内是否又在重复同类话题。",
   tts_generation_mode: "先决定语音从哪里来。快速标签模式追求低延迟：主模型可写 <pc_tts>，插件发送前轻处理。后处理模式追求稳定：主模型只写普通回复，发送前由 TTS 文本模型判断是否需要语音并完成翻译/改写。",
   tts_voice_language: "控制真正送入 TTS 的语音正文语种。可让聊天文本保留中文，<pc_tts> 内使用日语、中文或英语朗读；日语模式会尽量避免明显非日语文本直接进入 TTS，并会给缺少说明的外语语音块补中文释义。",
@@ -2236,7 +2266,7 @@ const configDescriptions = {
   segmented_proactive_interval_max: "两段消息之间的最大等待秒数；普通 LLM 回复只影响后台补发片段。",
   segmented_proactive_log_base: "对数间隔的底数。数值越小，长句间隔增长越明显。",
   group_access_mode: "决定群聊功能按白名单还是黑名单生效。白名单模式只处理白名单里的群；黑名单模式默认处理所有群，但会跳过黑名单里的群。初次使用建议白名单模式。",
-  group_whitelist_ids: "白名单模式下允许插件参与的群号列表。可填写数组，也可在输入框里一行一个或用逗号分隔；只影响群聊功能，不影响私聊对象。",
+  group_whitelist_ids: "白名单模式下允许插件参与的群号列表。可填写数组，也可在输入框里一行一个或用逗号分隔；只影响群聊功能，不影响用户档案。",
   group_blacklist_ids: "黑名单模式下禁止插件参与的群号列表。可填写数组，也可在输入框里一行一个或用逗号分隔；适合临时屏蔽机器人多、话题敏感或不想观察的群。",
   group_conversation_followup_seconds: "群里用户叫过 Bot 后，后续未 @ 的消息在多久内可能被判断为仍在对 Bot 说。",
   group_conversation_followup_max_turns: "一次群聊连续对话最多自动续接几轮，防止 Bot 一直卷进对话。",
@@ -2308,20 +2338,20 @@ const configDescriptions = {
   group_slang_web_search_terms: "黑话释义联网参考开启时，每次最多从多少个候选词里挑选待查词；实际每轮只联网搜索 1 个词，并缓存结果/失败冷却，避免短时间连发搜索。",
   group_slang_web_search_results: "黑话释义联网参考开启时，每个候选词最多保留多少条网页摘要给模型判断匹配程度。",
   memory_refresh_interval_minutes: "长期画像整理的最小间隔，越短越容易产生模型调用。",
-  max_companion_memory_items: "每个私聊对象最多保留多少条长期画像条目。",
+  max_companion_memory_items: "每个用户最多保留多少条长期画像条目。",
   expression_learning_mode: "light 更克制；balanced 会按短确认、提问、请求、玩笑和情绪等场景应用重复证据；aggressive 会参考更多通过审核的短句和句尾样本，建议搭配手动审核。",
   enable_expression_manual_review: "开启后，原始观察素材先进入“学习”页待整理区；模型生成的情境表达和语法习惯无论此项是否开启都必须审核。",
   enable_expression_style_review: "开启后，回复复核会额外处理表达学习过头、异常逗号/断句、照抄样本等问题。",
   max_learned_expression_items: "每个私聊或群聊来源最多保留多少条情境表达、语法习惯和观察素材；每轮最多召回 2 条已审核规则。",
   episode_memory_refresh_messages: "累计多少条私聊消息后尝试整理一次对话片段。",
   episode_memory_refresh_minutes: "距离上次整理多久后允许再次整理私聊片段。",
-  max_dialogue_episodes: "每个私聊对象最多保留多少条对话片段；实际回复时只择要使用最近或相关片段。",
+  max_dialogue_episodes: "每个用户最多保留多少条对话片段；实际回复时只择要使用最近或相关片段。",
   user_habit_min_count: "同一时段同类行为至少出现多少次，才被视为用户习惯；旧习惯会衰减，被动回复还要求当前时段和话题相关。",
   enable_food_menu_recommendation: "用户明确纠结吃什么、点什么或夜宵时，从候选菜单里取少量贴合项作回复参考；饭点关心中识别到实际吃过的内容也会自动回填。候选本身在这个功能详情页管理。",
   enable_meal_care_proactive: "早餐、午饭、晚饭窗口独立安排吃饭关心，仅面向主要用户，并继续遵守免打扰、主动额度和未回应降速。",
   meal_care_max_daily: "每天最多选择几餐主动询问，默认 2，避免三餐都像打卡。",
   meal_care_followup_minutes: "没有得到具体饮食信息时，等待多久允许一次低压补问；每餐最多补问一次。",
-  user_habit_max_items: "每个私聊对象最多保留多少条行为习惯模式。",
+  user_habit_max_items: "每个用户最多保留多少条行为习惯模式。",
   skill_growth_rate: "技能经验增长倍率。1 为默认速度，越高升级越快。",
   skill_growth_custom_skills: "手动补充技能名，可用逗号、换行或 JSON 列表表达。",
   enable_skill_growth_passive_injection: "开启后普通聊天会注入 Bot 当前能力状态和自我认知。默认关闭；关闭时技能成长仍会结算，并可继续影响日程和能力边界。",
@@ -2364,7 +2394,7 @@ const configDescriptions = {
   qzone_comment_inbox_interval_minutes: "两次评论收件箱自动检查之间的最小间隔。",
   qzone_comment_inbox_recent_posts: "每次向前扫描多少条自己的最近说说详情。",
   qzone_comment_inbox_max_replies_per_tick: "每次后台检查最多公开回复多少条新评论，建议保持 1，避免刷屏。",
-  photo_action_max_daily: "每个私聊对象每天最多生成几张主动图片。真实生成成功就消耗额度，避免失败重试时反复生图。",
+  photo_action_max_daily: "每个用户每天最多生成几张主动图片。真实生成成功就消耗额度，避免失败重试时反复生图。",
   proactive_photo_text_probability: "在主动生图可用、额度未用完，且本轮主动有生活画面或视觉切口时，把普通文字主动升级成带图的概率，按百分比填写。",
   photo_generation_backend: "auto 会在在线图片 API 配置完整时优先尝试在线 API，失败后回退本地 ComfyUI/SDGen；未配置在线 API 时使用本地后端。comfyui/sdgen/external 可指定单一后端。tool_call 会调用其他插件注册的函数工具（需在下方填写工具名）。",
   COMFYUI_TEXT2IMG_WORKFLOW_NAME: "用于普通随手拍、风景、桌面小物等 photo_text 的 ComfyUI 工作流名。",
@@ -2534,6 +2564,8 @@ const advancedCycleSettingKeys = [
 ];
 
 const featureSettingGroups = {
+  enable_auto_user_profile_creation: ["auto_enable_companion_for_new_users", "auto_profile_platforms", "default_nickname_strategy", "default_nickname", "default_style", "default_relationship_role", "default_relationship_score", "default_proactive_enabled", "default_proactive_daily_limit"],
+  enable_custom_relationship_stage_policy: ["relationship_stage_policy"],
   enable_mai_style_integration: [
     "default_style",
     "reply_style_prompt",
@@ -3313,6 +3345,13 @@ const featureSettingSections = {
 };
 
 const featureSettingTypes = {
+  auto_enable_companion_for_new_users: { type: "checkbox" },
+  auto_profile_platforms: { type: "textarea", rows: 5 },
+  default_nickname_strategy: { type: "select", options: [["platform_display_name", "优先平台显示名"], ["fixed", "固定称呼"], ["user_id", "用户 ID"]] },
+  default_relationship_role: { type: "select", options: [["friend", "普通用户 / 朋友"]] },
+  default_relationship_score: { type: "number", min: -1200, max: 1200, step: 1 },
+  default_proactive_enabled: { type: "checkbox" },
+  default_proactive_daily_limit: { type: "number", min: 0, max: 30, step: 1 },
   forward_message_mode: { type: "select", options: [["inject", "注入"], ["transcribe", "转述"]] },
   tts_generation_mode: { type: "select", options: [["fast_tag", "快速标签：主模型写私有标签"], ["postprocess", "后处理：判断+翻译模型"]] },
   tts_fishaudio_model: { type: "select", options: [["auto", "自动识别（官方接口默认 S2.1 Free）"], ["s2.1-pro-free", "S2.1 Pro Free"], ["s2.1-pro", "S2.1 Pro"], ["s2-pro", "S2 Pro"], ["s1", "S1 旧版"]] },
@@ -5568,7 +5607,7 @@ const setupGuideAdvancedItems = {
       key: "enable_companion_memory",
       title: "私聊长期画像",
       ask: "是否让 Bot 从长期私聊中整理稳定偏好、边界、关系线索和重要事实？",
-      description: "长期画像服务于对应私聊对象，不承担跨私聊或群聊的表达学习。",
+      description: "长期画像服务于对应用户档案，不承担跨用户或群聊的表达学习。",
       caution: "画像越多越需要定期清理；整理间隔太短会增加后台模型调用。",
       kind: "feature",
       settings: [
@@ -5875,7 +5914,7 @@ const setupGuideAdvancedItems = {
     },
     {
       key: "enable_cross_user_memory_bridge",
-      title: "跨用户记忆",
+      title: "跨用户互动摘要查询",
       ask: "是否允许主要用户查询 Bot 与其他用户/群聊的互动线索？",
       description: "只读查询跨用户互动摘要，不负责发送消息。",
       caution: "涉及跨会话信息，建议保持仅主要用户可查。",
@@ -8925,7 +8964,7 @@ function renderHealthPanel() {
       level: overview.livingmemory?.conflict
         ? "warn"
         : features.enable_livingmemory_integration && (overview.livingmemory?.compatible_available || overview.livingmemory?.available || overview.livingmemory?.memory_companion_active) ? "ok" : "info",
-      title: "外部记忆插件协同",
+      title: "记忆插件协同",
       text: livingMemoryHealthText(overview.livingmemory),
     },
     {
@@ -9121,7 +9160,7 @@ function renderSetupProgress() {
 }
 
 function livingMemoryHealthText(livingmemory) {
-  if (!livingmemory) return "未读取到外部记忆插件协同状态";
+  if (!livingmemory) return "未读取到记忆插件协同状态";
   if (livingmemory.conflict_warning) return livingmemory.conflict_warning;
   const pluginName = livingmemory.selected_plugin_name || livingmemory.selected_plugin?.display_name || "";
   if (!livingmemory.compatible_available && !livingmemory.available && !livingmemory.memory_companion_active) return "未检测到可协同记忆插件";
@@ -9133,7 +9172,7 @@ function livingMemoryHealthText(livingmemory) {
 }
 
 function livingMemoryStatusText(livingmemory) {
-  if (!livingmemory) return "未读取到外部记忆插件协同状态";
+  if (!livingmemory) return "未读取到记忆插件协同状态";
   const lines = [livingMemoryHealthText(livingmemory)];
   const activePlugins = Array.isArray(livingmemory.active_plugins) ? livingmemory.active_plugins : [];
   if (activePlugins.length) {
@@ -9201,7 +9240,7 @@ function renderUxReviewPanel() {
   const imageEnhanceEnabled = Boolean(settings.enable_private_image_self_recognition || features.enable_private_image_self_recognition);
   const items = [
     { level: personaReady && worldReady && userReady ? "ok" : "warn", title: "世界知识", text: personaReady && worldReady && userReady ? (roleFilled >= 6 ? `角色资料 ${roleFilled}/8 项，世界观和用户关系已补齐` : "旧版文案已完整；标准化字段可按需补齐") : `角色资料 ${roleFilled}/8 项；补齐外貌识别点、爱好、禁忌和用户关系`, tab: "roleplay" },
-    { level: Number(settings.max_daily_messages || 0) <= 0 || hasPrivateTargets ? "ok" : "warn", title: "私聊主动目标", text: Number(settings.max_daily_messages || 0) <= 0 ? "私聊主动关闭，无需目标列表" : (hasPrivateTargets ? `已识别 ${targetUsers.length || state.users.length} 个私聊对象` : "主动已开启，但目标列表为空"), tab: "config" },
+    { level: Number(settings.max_daily_messages || 0) <= 0 || hasPrivateTargets ? "ok" : "warn", title: "用户主动目标", text: Number(settings.max_daily_messages || 0) <= 0 ? "私聊主动关闭，无需目标列表" : (hasPrivateTargets ? `已识别 ${targetUsers.length || state.users.length} 个用户` : "主动已开启，但目标列表为空"), tab: "config" },
     { level: features.enable_group_companion ? (Number(group.enabled_group_count || 0) > 0 ? "ok" : "warn") : "info", title: "群聊入口", text: features.enable_group_companion ? `${group.enabled_group_count || 0}/${group.group_count || 0} 个群正在观测` : "群聊观察关闭，相关页仅保留管理视图", tab: "group" },
     { level: imageEnhanceEnabled ? (settings.enable_private_image_vision_cache ? "ok" : "warn") : "info", title: "图片转述增强", text: imageEnhanceEnabled ? `缓存 ${imageCache.items || 0}/${imageCache.max_items || "不限"} 条；${settings.enable_private_image_vision_cache ? "重复图会复用摘要" : "缓存关闭，重复图会重复调用"}` : "图片转述增强关闭", tab: "image-cache" },
     { level: featureKeys.length ? "ok" : "info", title: "功能开关", text: featureKeys.length ? `${enabledFeatureCount}/${featureKeys.length} 个主开关开启，归入 ${activeFeatureGroupCount}/${featureGroups.length} 个分类` : "等待功能开关数据", tab: "config" },
@@ -9636,13 +9675,13 @@ function troubleshootingFaqMarkup(data = {}, category = "all") {
       title: "为什么没有主动消息？",
       meta: proactiveMeta,
       body: [
-        "先确认私聊对象已启用，并且没有处在静默、休息、冷却、每日上限、未回复降频或主动人格判定拦截中。",
+        "先确认用户档案已启用，并且没有处在静默、休息、冷却、每日上限、未回复降频或主动人格判定拦截中。",
         "再看上方“最近问题”和主动审计记录：如果显示“已放弃/已延后”，通常是时间窗、关系压力、内容重复或链路依赖不可用。",
         "最直接的验证方式是点“测试主动消息”，它会预约一次临时主动，检查生成、复核、发送和归档是否完整。",
       ],
       actions: [
         { label: "看主动页", tab: "proactive" },
-        { label: "看私聊对象", tab: "private" },
+        { label: "看用户", tab: "private" },
         { label: "测试主动消息", test: "proactive_message" },
       ],
     },
@@ -10650,7 +10689,7 @@ function renderQuotaChart() {
       </div>
     `;
   });
-  $("#quotaChart").innerHTML = rows.length ? rows.join("") : `<div class="empty small">暂无私聊对象</div>`;
+  $("#quotaChart").innerHTML = rows.length ? rows.join("") : `<div class="empty small">暂无用户档案</div>`;
 }
 
 function userQuotaLabel(user) {
@@ -10668,6 +10707,9 @@ function userPlatformBadge(user) {
     return `<span class="badge ok" title="${escapeHtml(user.identity_label || "openid / 平台用户ID")}">QQ 官方</span>`;
   }
   if (user?.is_qq_user || user?.platform_kind === "onebot") return "";
+  if (user?.platform_kind === "telegram") {
+    return `<span class="badge ok" title="${escapeHtml(user.identity_label || "Telegram 用户ID")}">Telegram</span>`;
+  }
   const label = String(user?.platform_label || "其他平台").trim() || "其他平台";
   return `<span class="badge off">${escapeHtml(label)}</span>`;
 }
@@ -11980,7 +12022,7 @@ function expressionScopeItems(kind, selectedIds = []) {
     : state.users.map((user) => ({
       id: String(user.user_id || "").trim(),
       label: user.display_name || user.nickname || user.user_id,
-      meta: user.relationship_role_label || "私聊对象",
+      meta: user.relationship_role_label || "用户",
     }));
   const knownIds = new Set(known.map((item) => item.id));
   selected.forEach((id) => {
@@ -11993,7 +12035,7 @@ function renderExpressionScopeChecklist(definition, selectedIds) {
   const selected = new Set((selectedIds || []).map((item) => String(item || "")));
   const items = expressionScopeItems(definition.itemKind, selectedIds);
   if (!items.length) {
-    return `<p class="expression-scope-empty">暂无可选${definition.itemKind === "group" ? "群聊" : "私聊对象"}，产生会话记录后会出现在这里。</p>`;
+    return `<p class="expression-scope-empty">暂无可选${definition.itemKind === "group" ? "群聊" : "用户"}，产生会话记录后会出现在这里。</p>`;
   }
   return `
     <div class="expression-selected-toolbar">
@@ -12309,18 +12351,40 @@ function renderUsers() {
     const text = `${user.user_id} ${user.nickname} ${user.umo}`.toLowerCase();
     return !keyword || text.includes(keyword);
   });
-  $("#userRows").innerHTML = rows.length
-    ? rows.map((user) => `
+  const groupSpecs = [
+    ["qq", "QQ", "NapCat / OneBot 与 QQ 官方"],
+    ["telegram", "Telegram", "Telegram 适配器"],
+    ["web_other", "网页 / 其他", "AstrBot WebChat 与其他适配器"],
+  ];
+  const groupedRows = groupSpecs.map(([groupKey, label, note]) => {
+    const users = rows
+      .filter((user) => (user.platform_group || (user.platform_kind === "telegram" ? "telegram" : ["onebot", "qq_official"].includes(user.platform_kind) || user.is_qq_user ? "qq" : "web_other")) === groupKey)
+      .sort((a, b) => Number(b.last_seen_ts || 0) - Number(a.last_seen_ts || 0));
+    if (!users.length) return "";
+    const collapsed = Boolean(state.userPlatformCollapsed[groupKey]);
+    return `
+      <tr class="user-platform-group" data-user-platform-group="${escapeHtml(groupKey)}">
+        <td colspan="6"><button type="button" data-user-platform-toggle="${escapeHtml(groupKey)}" aria-expanded="${collapsed ? "false" : "true"}"><span>${collapsed ? "▸" : "▾"}</span><b>${escapeHtml(label)}</b><small>${escapeHtml(note)}</small><em>${users.length}</em></button></td>
+      </tr>
+      ${collapsed ? "" : users.map((user) => `
       <tr data-user-id="${escapeHtml(user.user_id)}" class="${user.user_id === state.selectedUserId ? "is-selected" : ""}">
         <td class="user-cell identity"><strong title="${escapeHtml(user.display_name || user.nickname || user.user_id)}">${escapeHtml(user.display_name || user.nickname || user.user_id)}</strong> ${userPlatformBadge(user)}${Array.isArray(user.alias_user_ids) && user.alias_user_ids.length ? ` <span class="badge ok" title="${escapeHtml(user.alias_user_ids.join("\\n"))}">已合并 ${escapeHtml(user.alias_user_ids.length)} 个身份</span>` : ""}<br><span class="user-id-line"><span class="muted mono" title="${escapeHtml(user.user_id)}">${escapeHtml(user.user_id)}</span><button type="button" class="copy-id-btn" data-copy-user-id="${escapeHtml(user.user_id)}">复制</button></span></td>
-        <td class="user-cell relation"><span class="badge ${user.enabled ? "" : "off"}">${escapeHtml(user.enabled ? "启用" : "停用")}</span> <span class="badge">${escapeHtml(user.relationship_role_label || "次要用户")}</span> <span class="muted">${escapeHtml(user.relationship_stage || "未分层")}</span><br><span>陪伴亲密度 ${escapeHtml(user.relationship_intimacy?.value ?? 0)} · ${escapeHtml(user.relationship_intimacy?.phase?.label || user.relationship_intimacy?.band || "初识")}</span></td>
+        <td class="user-cell relation"><span class="badge ${user.enabled ? "" : "off"}">${escapeHtml(user.enabled ? "启用" : "停用")}</span> <span class="badge">${escapeHtml(user.relationship_role_label || "次要用户")}</span> <span class="muted">${escapeHtml(user.relationship_stage || "未分层")}</span><br><span class="relationship-phase-summary"><b>${escapeHtml(user.relationship_intimacy?.phase?.label || user.relationship_intimacy?.band || "初识")}</b><small>亲密度 ${escapeHtml(user.relationship_intimacy?.value ?? 0)}</small></span></td>
         <td class="user-cell compact">入站 ${escapeHtml(user.inbound_count)} · 回复 ${escapeHtml(user.reply_count)}<br><span class="muted">记忆 ${escapeHtml(user.memory_items)} 条</span></td>
         <td class="user-cell proactive"><span>今日 ${escapeHtml(user.sent_today)} · 总计 ${escapeHtml(user.proactive_sent_count)}</span><br><span class="muted truncate" title="${escapeHtml(user.next_proactive || "")}">${escapeHtml(user.next_proactive)}</span></td>
         <td class="user-cell recent">${escapeHtml(user.last_seen)}<br><span class="muted">上次主动 ${escapeHtml(user.last_sent)}</span></td>
         <td class="user-cell action"><button type="button" class="table-action ${user.enabled ? "danger-outline" : ""}" data-user-toggle="${escapeHtml(user.user_id)}">${escapeHtml(user.enabled ? "停用" : "启用")}</button></td>
       </tr>
-    `).join("")
-    : `<tr><td class="empty" colspan="6">暂无私聊对象</td></tr>`;
+    `).join("")}`;
+  }).join("");
+  $("#userRows").innerHTML = rows.length ? groupedRows : `<tr><td class="empty" colspan="6">暂无用户档案</td></tr>`;
+  document.querySelectorAll("[data-user-platform-toggle]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const key = button.dataset.userPlatformToggle || "web_other";
+      state.userPlatformCollapsed[key] = !state.userPlatformCollapsed[key];
+      renderUsers();
+    });
+  });
   document.querySelectorAll("[data-user-toggle]").forEach((button) => {
     button.addEventListener("click", async (event) => {
       event.stopPropagation();
@@ -12329,7 +12393,7 @@ function renderUsers() {
       await runAction(() => postJson("/user/update", {
         user_id: user.user_id,
         enabled: !user.enabled,
-      }), !user.enabled ? "已启用私聊对象" : "已停用私聊对象", button);
+      }), !user.enabled ? "已启用用户" : "已停用用户", button);
     });
   });
   document.querySelectorAll("[data-copy-user-id]").forEach((button) => {
@@ -12365,11 +12429,11 @@ async function renderUserDetail(forceFetch = false) {
   }
   box.innerHTML = `
     <div class="toolbar">
-      <button data-user-action="toggle">${escapeHtml(detail.enabled ? "停用私聊陪伴" : "启用私聊陪伴")}</button>
+      <button data-user-action="toggle">${escapeHtml(detail.enabled ? "停用用户陪伴" : "启用用户陪伴")}</button>
       <button data-user-action="reset_daily">重置今日额度</button>
       <button data-user-action="clear_schedule">清空主动计划</button>
       <button data-user-action="clear_emotion_state">重置情绪状态</button>
-      <button data-user-action="delete" class="danger">删除私聊用户</button>
+      <button data-user-action="delete" class="danger">删除用户档案</button>
     </div>
     <form id="userEditForm" class="inline-form">
       <label>称呼 <input name="nickname" value="${escapeHtml(detail.nickname || "")}" placeholder="例如 昵称 / 名字" /></label>
@@ -12385,7 +12449,6 @@ async function renderUserDetail(forceFetch = false) {
     </form>
     ${renderCompanionIntimacyEditor(detail)}
     <div class="visual-strip">
-      ${scoreGauge("陪伴亲密度", detail.relationship_intimacy?.value ?? 0, -1200, 1200)}
       ${scoreGauge("今日主动", detail.sent_today || 0, 0, proactiveGaugeMax(detail.sent_today, detail.effective_daily_limit, detail.effective_daily_limit_unlimited, state.overview?.private?.max_daily_messages || 8))}
       ${miniStat("片段", detail.dialogue_episode_count || (detail.dialogue_episodes || []).length)}
       ${miniStat("未完话头", Array.isArray(detail.open_loops) ? activeOpenLoopItems(detail.open_loops).length : (detail.open_loop_count || 0))}
@@ -12417,17 +12480,30 @@ function renderCompanionIntimacyEditor(detail) {
   const value = Number.isInteger(rawValue) ? Math.max(min, Math.min(max, rawValue)) : 0;
   const phase = intimacy.phase && typeof intimacy.phase === "object" ? intimacy.phase : {};
   const phaseLabel = String(phase.label || intimacy.band || "初识");
+  const stages = Array.isArray(intimacy.stages) ? intimacy.stages : [];
   const trend = String(intimacy.trend || "unknown");
   const trendLabel = trend === "rising" ? "正在升温" : trend === "cooling" ? "正在降温" : "变化轨迹暂未记录";
   return `<section class="companion-intimacy-card" aria-labelledby="companionIntimacyTitle">
-    <div class="companion-intimacy-head"><div><span class="relationship-kicker">COMPANION BASELINE</span><h3 id="companionIntimacyTitle">陪伴亲密度</h3></div><strong class="companion-intimacy-value">${value}</strong></div>
-    <div class="companion-intimacy-meta"><span class="companion-intimacy-phase"><span>当前亲密阶段</span><strong>${escapeHtml(phaseLabel)}</strong></span><span class="muted">范围 ${min} 到 ${max} · ${escapeHtml(trendLabel)}</span></div>
+    <div class="companion-intimacy-head"><div><span class="relationship-kicker">COMPANION INTIMACY</span><h3 id="companionIntimacyTitle">陪伴亲密度阶段</h3><p>${escapeHtml(phase.description || "以阶段展示长期关系位置；数字仅用于精确管理。")}</p></div><div class="companion-intimacy-current"><strong>${escapeHtml(phaseLabel)}</strong><span>${value}</span></div></div>
+    ${relationshipStageBar(stages, phase.key, value)}
+    <div class="companion-intimacy-meta"><span>基础语气：${escapeHtml(phase.tone || detail.style || "自然")}</span><span>称呼尺度：${escapeHtml(phase.address_level || "沿用已确认称呼")}</span><span class="muted">${escapeHtml(trendLabel)}</span></div>
     <form id="relationshipScoreForm" class="inline-form companion-intimacy-form">
       <label>直接填写亲密度 <input id="relationshipScoreNumber" name="companion_intimacy" type="number" min="${min}" max="${max}" step="1" value="${value}" required /></label>
       <span class="muted companion-intimacy-note">仅调整陪伴关系基础；不影响 P4 好感、黑屋、审核或安全权限。</span>
       <button type="submit">保存亲密度</button>
     </form>
   </section>`;
+}
+
+function relationshipStageBar(stages, currentKey, value) {
+  const items = Array.isArray(stages) ? stages : [];
+  if (!items.length) return "";
+  return `<div class="relationship-stage-bar" role="img" aria-label="当前亲密度阶段 ${escapeHtml(currentKey || "")}">
+    ${items.map((stage) => {
+      const active = String(stage.key || "") === String(currentKey || "");
+      return `<div class="relationship-stage-segment ${active ? "is-current" : ""}" title="${escapeHtml(`${stage.label || stage.key} · ${stage.min}..${stage.max}`)}"><i></i><span>${escapeHtml(stage.label || stage.key)}</span>${active ? `<b>${escapeHtml(value)}</b>` : ""}</div>`;
+    }).join("")}
+  </div>`;
 }
 
 function renderRelationshipPanel(panel) {
@@ -12437,13 +12513,9 @@ function renderRelationshipPanel(panel) {
   const memory = data.memory_phase && typeof data.memory_phase === "object" ? data.memory_phase : {};
   const network = data.network && typeof data.network === "object" ? data.network : {};
   const momentumLabels = { rising: "正在升温", cooling: "正在降温", steady: "保持稳定", unknown: "暂不可确认" };
-  return detailBlock("关系面板", "好感、当前状态和上下文会在真实聊天中合成为本轮最终回复温度。", [
-    ["陪伴亲密度", `${Number.isInteger(Number(intimacy.value)) ? Number(intimacy.value) : 0} / ${Number.isInteger(Number(intimacy.min)) ? Number(intimacy.min) : -1200} 到 ${Number.isInteger(Number(intimacy.max)) ? Number(intimacy.max) : 1200}`],
-    ["当前亲密阶段", intimacy.phase?.label || intimacy.band || "初识"],
-    ["变化轨迹", intimacy.trend === "rising" ? "正在升温" : intimacy.trend === "cooling" ? "正在降温" : "暂未记录变化轨迹"],
-    ["陪伴阶段", data.relationship_stage || "未分层"],
+  return detailBlock("互动与记忆协同", "陪伴亲密度由上方八阶段条统一展示；这里仅保留短期互动距离、记忆趋势和安全温度状态。", [
     ["互动回应", `${interaction.reply_band || "暂无样本"} · 入站 ${Number(interaction.inbound_count || 0)} / 回复 ${Number(interaction.reply_count || 0)}`],
-    ["记忆关系阶段", `${memory.phase || "暂不可用"} · ${momentumLabels[memory.momentum_band] || "暂不可确认"}`],
+    ["记忆触动趋势", `${momentumLabels[memory.momentum_band] || "暂不可确认"} · 不独立决定称呼或基础语气`],
     ["关系网", `${network.status || "未登记节点"} · 待观察 ${Number(network.pending_observation_count || 0)}`],
     ["回复温度", data.reply_temperature?.status === "live_chat_only" ? "仅在真实聊天中合成" : (data.reply_temperature?.status || "仅在真实聊天中合成")],
   ]);
@@ -13674,7 +13746,7 @@ function bindUserActions(detail) {
       style: form.get("style"),
       relationship_role: selectedRole,
       proactive_daily_limit: Number(form.get("proactive_daily_limit") || -1),
-    }), "已保存私聊对象", event.submitter);
+    }), "已保存用户档案", event.submitter);
     await refreshSelectedUserDetail();
   });
   document.querySelectorAll("[data-user-action]").forEach((button) => {
@@ -13689,15 +13761,15 @@ function bindUserActions(detail) {
         body.clear_emotion_state = true;
       }
       if (action === "delete") {
-        if (!requireSecondClick(button, `user-delete:${detail.user_id}`, "再次点击删除该私聊用户、目标名单和相关映射", "再次点击删除")) return;
+        if (!requireSecondClick(button, `user-delete:${detail.user_id}`, "再次点击删除该用户档案、目标名单和相关映射", "再次点击删除")) return;
         await runAction(async () => {
           await postJson("/user/delete", body);
           state.selectedUserId = "";
           await loadAll();
-        }, "已删除私聊用户", button);
+        }, "已删除用户档案", button);
         return;
       }
-      await runAction(() => postJson("/user/update", body), "已更新私聊对象", button);
+      await runAction(() => postJson("/user/update", body), "已更新用户档案", button);
       await refreshSelectedUserDetail();
     });
   });
@@ -17906,7 +17978,7 @@ function renderProactiveCandidateFilters(users, selected, allTotal, selectedTota
   const userItems = Array.isArray(users) ? users : [];
   const selectedUser = userItems.find((user) => String(user.user_id || "") === selected);
   const title = selected === "all"
-    ? "全部私聊用户"
+    ? "全部用户"
     : (selectedUser?.label || selected || "未知用户");
   const note = selected === "all"
     ? `${formatNumber(userItems.length)} 个用户 · ${formatNumber(visibleCount || 0)} 条记录`
@@ -18646,7 +18718,7 @@ function renderModuleWorkbench(settings) {
       ],
       actions: [
         ["proactive", "看主动候选"],
-        ["private", "管理私聊对象"],
+        ["private", "管理用户"],
       ],
     },
     {
@@ -20589,7 +20661,16 @@ function featureSwitchItem(key) {
   const tempUnlocked = featureTemporarilyUnlockedByProactiveOnly(key);
   const displayOn = checked || tempUnlocked;
   const related = proactiveOnlyRelatedUnlocks(key);
-  const stateText = locked ? (tempUnlocked ? "临时放行" : "已锁定") : checked ? "开启" : "关闭";
+  let stateText = locked ? (tempUnlocked ? "临时放行" : "已锁定") : checked ? "开启" : "关闭";
+  if (!locked && key === "enable_custom_relationship_stage_policy") {
+    const count = normalizeRelationshipPolicy(state.overview?.settings?.relationship_stage_policy).length || 8;
+    stateText = checked ? `自定义 · ${count} 阶段` : `内置 · ${count} 阶段`;
+  }
+  if (!locked && key === "enable_auto_user_profile_creation") {
+    stateText = checked
+      ? (toBool(state.overview?.settings?.auto_enable_companion_for_new_users) ? "建档并启用" : "只建档")
+      : "关闭";
+  }
   const lockNote = tempUnlocked ? "已临时放行，关闭仅保留主动能力后清空" : "仅保留主动能力中，原配置保留";
   const relatedText = related.length ? `建议同步：${related.map((item) => item.label || item.key).join("、")}` : "";
   return `
@@ -21051,6 +21132,106 @@ function featureSettingInputType(key, value) {
   return { type: "text" };
 }
 
+const DEFAULT_RELATIONSHIP_POLICY = [
+  ["deeply_distant", "极度疏离", -1200, -801, "明显保持距离，只做必要、克制且尊重边界的回应。", "克制、礼貌、低压力，不主动拉近关系", "仅使用姓名、固定称呼或“你”", 0, false, false, false, false],
+  ["strongly_distant", "强烈疏离", -800, -401, "关系处于明显降温期，优先稳住边界和基本礼貌。", "平静、简短、不过度解释", "只使用中性称呼", 0, false, false, false, false],
+  ["distant", "疏离", -400, -1, "保持自然但不过分熟络，避免擅自使用亲昵称呼。", "自然、客气、留有空间", "中性称呼", 0, false, false, false, false],
+  ["acquaintance", "初识", 0, 199, "刚开始相处，友好回应并逐步观察偏好。", "友好、自然、不自来熟", "优先固定称呼、姓名或“你”", 0, false, true, false, false],
+  ["familiar", "熟悉", 200, 599, "已有稳定互动，可以更轻松地接话和续话。", "轻松、友好、带一点熟悉感", "可自然使用昵称", 1, true, true, true, true],
+  ["close", "亲近", 600, 899, "关系稳定亲近，可更自然地关心近况和提及共同经历。", "温暖、亲近、尊重当前节奏", "可使用已确认的亲昵称呼", 2, true, true, true, true],
+  ["intimate", "亲密", 900, 1199, "关系亲密，表达可以柔软、有默契，但仍服从用户边界。", "亲密、柔软、不过度黏人", "可使用双方已接受的亲昵称呼", 3, true, true, true, true],
+  ["deeply_bonded", "深度联结", 1200, 1200, "长期关系达到当前上限，以稳定默契为主，不继续扩大权限。", "默契、温柔、稳定", "使用双方明确认可的专属称呼", 4, true, true, true, true],
+].map(([key, label, min, max, description, tone, address_level, proactive_care_limit, allow_playful_jokes, allow_followup, allow_memory_mention, allow_daily_care]) => ({
+  key, label, min, max, description, tone, address_level, proactive_care_limit,
+  allow_playful_jokes, allow_followup, allow_memory_mention, allow_daily_care,
+}));
+
+const RELATIONSHIP_POLICY_BOOL_FIELDS = [
+  ["allow_playful_jokes", "轻量玩笑"],
+  ["allow_followup", "自然续话"],
+  ["allow_memory_mention", "回忆提及"],
+  ["allow_daily_care", "日常关心"],
+];
+
+function normalizeRelationshipPolicy(value) {
+  let raw = value;
+  if (typeof raw === "string") {
+    try { raw = JSON.parse(raw); } catch { raw = []; }
+  }
+  if (raw && !Array.isArray(raw) && Array.isArray(raw.stages)) raw = raw.stages;
+  const byKey = new Map((Array.isArray(raw) ? raw : [])
+    .filter((item) => item && typeof item === "object" && item.key)
+    .map((item) => [String(item.key), item]));
+  return DEFAULT_RELATIONSHIP_POLICY.map((defaults) => {
+    const item = byKey.get(defaults.key) || {};
+    const careLimit = Number(item.proactive_care_limit);
+    return {
+      ...defaults,
+      label: String(item.label || defaults.label).slice(0, 20),
+      description: String(item.description || defaults.description).slice(0, 160),
+      tone: String(item.tone || defaults.tone).slice(0, 120),
+      address_level: String(item.address_level || defaults.address_level).slice(0, 100),
+      proactive_care_limit: Number.isFinite(careLimit) ? Math.max(0, Math.min(30, Math.trunc(careLimit))) : defaults.proactive_care_limit,
+      ...Object.fromEntries(RELATIONSHIP_POLICY_BOOL_FIELDS.map(([field]) => [field, typeof item[field] === "boolean" ? item[field] : defaults[field]])),
+    };
+  });
+}
+
+function relationshipPolicyEditor(value) {
+  const stages = normalizeRelationshipPolicy(value);
+  return `
+    <div class="relationship-policy-editor" data-relationship-policy-editor>
+      <textarea data-feature-param="relationship_stage_policy" hidden aria-hidden="true">${escapeHtml(JSON.stringify(stages))}</textarea>
+      <div class="relationship-policy-notice">阶段键与分数范围固定；这里只能调整表达和软行为，不能授予主要用户、跨用户查询、现实/平台动作或 P4 权限。</div>
+      <div class="relationship-policy-grid">
+        ${stages.map((stage, index) => `
+          <article class="relationship-policy-stage" data-stage-key="${escapeHtml(stage.key)}" data-stage-index="${index}">
+            <header><span>${escapeHtml(`${stage.min}..${stage.max}`)}</span><code>${escapeHtml(stage.key)}</code></header>
+            <label>显示名称<input data-stage-field="label" maxlength="20" value="${escapeHtml(stage.label)}"></label>
+            <label>阶段说明<textarea data-stage-field="description" rows="2" maxlength="160">${escapeHtml(stage.description)}</textarea></label>
+            <label>基础语气<textarea data-stage-field="tone" rows="2" maxlength="120">${escapeHtml(stage.tone)}</textarea></label>
+            <label>称呼尺度<input data-stage-field="address_level" maxlength="100" value="${escapeHtml(stage.address_level)}"></label>
+            <label>主动关心上限<input data-stage-field="proactive_care_limit" type="number" min="0" max="30" step="1" value="${escapeHtml(stage.proactive_care_limit)}"></label>
+            <div class="relationship-policy-behaviors">
+              ${RELATIONSHIP_POLICY_BOOL_FIELDS.map(([field, label]) => `<label><input data-stage-field="${field}" type="checkbox" ${stage[field] ? "checked" : ""}><span>${escapeHtml(label)}</span></label>`).join("")}
+            </div>
+          </article>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function bindRelationshipPolicyEditor(root = document) {
+  const editor = root.querySelector?.("[data-relationship-policy-editor]");
+  if (!editor) return;
+  const hidden = editor.querySelector('[data-feature-param="relationship_stage_policy"]');
+  const sync = () => {
+    const stages = [...editor.querySelectorAll("[data-stage-key]")].map((card) => {
+      const base = normalizeRelationshipPolicy(hidden?.value)[Number(card.dataset.stageIndex || 0)] || {};
+      const item = { ...base, key: card.dataset.stageKey || base.key || "" };
+      card.querySelectorAll("[data-stage-field]").forEach((input) => {
+        const field = input.dataset.stageField || "";
+        if (!field) return;
+        item[field] = input.type === "checkbox"
+          ? input.checked
+          : input.type === "number"
+            ? Math.max(0, Math.min(30, Number(input.value || 0)))
+            : input.value;
+      });
+      return item;
+    });
+    if (hidden) {
+      hidden.value = JSON.stringify(stages);
+      rememberFeatureParamDraft(hidden);
+    }
+    markFeatureDetailDirty();
+  };
+  editor.querySelectorAll("[data-stage-field]").forEach((input) => {
+    input.addEventListener(input.type === "checkbox" ? "change" : "input", sync);
+  });
+}
+
 function featureTextareaValue(key, value) {
   if (!Array.isArray(value)) return String(value ?? "");
   return value.map((item) => {
@@ -21307,6 +21488,18 @@ function featureDependencyLines(key) {
 }
 
 const featureDetailGuides = {
+  enable_auto_user_profile_creation: {
+    summary: "首次真实私聊建立最小用户档案，并把默认称呼、语气、角色、亲密度和主动边界集中到一处。",
+    trigger: "收到非 Bot 回流的真实私聊事件，且平台在允许列表中、当前身份尚无档案时。",
+    enabled: "先建档，再按自动启用或人工设置决定是否接管；首条正文不会因此直接升级为长期记忆。",
+    disabled: "陌生用户不会自动建档，仍沿用目标用户或人工启用流程。",
+  },
+  enable_custom_relationship_stage_policy: {
+    summary: "用固定八阶段呈现陪伴亲密度，并配置每个阶段的表达与软行为上限。",
+    trigger: "用户详情展示、私聊互动策略注入和 Memory 只读关系投影时。",
+    enabled: "使用下方自定义标签、说明、语气、称呼尺度和软行为；分数阈值保持固定。",
+    disabled: "使用内置八阶段策略；既有用户分数、P4、安全与权限均不改变。",
+  },
   enable_proactive_only_mode: {
     summary: "让本插件只负责主动来找用户的链路，并可与 Proactive Chat 共享发送出口和主动状态，普通聊天继续放行给 AstrBot 默认主链或其他插件。",
     trigger: "普通私聊、群聊事件和非主动框架 LLM 请求到达时生效。",
@@ -22339,7 +22532,12 @@ function featureDetailPage(key) {
   const guideRows = featureDetailGuideRows(key)
     .map(([name, value]) => `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`)
     .join("");
-  const settingRow = ({ key: name, value, description }) => `
+  const settingRow = ({ key: name, value, description }) => name === "relationship_stage_policy" ? `
+      <section class="feature-param-row feature-param-row-policy">
+        <div class="feature-param-main"><header><b>${escapeHtml(configLabel(name))}</b><code>${escapeHtml(name)}</code></header><p>${escapeHtml(description)}</p></div>
+        ${relationshipPolicyEditor(value)}
+      </section>
+    ` : `
       <section class="feature-param-row">
         <div class="feature-param-main">
           <header>
@@ -22696,6 +22894,9 @@ function bindFeatureDetailActions() {
   }
   if (state.selectedFeatureKey === "enable_photo_text_action") {
     bindPhotoReferenceManagerActions();
+  }
+  if (state.selectedFeatureKey === "enable_custom_relationship_stage_policy") {
+    bindRelationshipPolicyEditor(detailPage || document);
   }
   bindProactiveOnlyTempUnlockActions();
 }
@@ -23729,7 +23930,7 @@ const experimentalFeatureMeta = {
       { trigger: "开启 QQ 空间心情动态", behavior: "高情绪强度时可能发布心情说说", result: "Bot 在社交平台表达当前心情，形成生活连续感" },
     ],
     caution: "这是扮演状态，不是真实心理判断。阈值过低会让 Bot 太容易受伤，建议先温和开启并观察。",
-    runtimeHint: "私聊用户详情页的「情绪余波」卡片可查看四维状态、基本/复合情绪、调节策略和策略候选。",
+    runtimeHint: "用户详情页的「情绪余波」卡片可查看四维状态、基本/复合情绪、调节策略和策略候选。",
   },
   enable_maslow_motivation_experiment: {
     label: "需求强化功能",
@@ -23804,7 +24005,7 @@ function experimentalVisualSpec(key) {
         ["Plutchik 八情绪", "喜悦、信任、恐惧、惊讶、悲伤、厌恶、愤怒、期待", "决定主导情绪和复合情绪，例如期待/乐观、反感、亲近。"],
         ["Gross 调节", "避开高压、换低压问法、转移注意、重新理解、短答降压", "把内部情绪余波映射到更自然的外显回复策略。"],
       ],
-      verify: [["私聊对象", "private"], ["排障页", "troubleshooting"]],
+      verify: [["用户", "private"], ["排障页", "troubleshooting"]],
     },
     enable_maslow_motivation_experiment: {
       mark: "需",
@@ -26261,7 +26462,7 @@ if (key === "enable_emotion_simulation") {
     extraHtml = `
       <div class="exp-runtime-extra">
         <div class="exp-runtime-stats-row">
-          <div class="exp-runtime-stat"><span>私聊用户</span><b>${escapeHtml(String(userCount))}</b></div>
+          <div class="exp-runtime-stat"><span>用户</span><b>${escapeHtml(String(userCount))}</b></div>
           <div class="exp-runtime-stat"><span>已有样本</span><b>${escapeHtml(String(emotionInfos.length))}</b></div>
           <div class="exp-runtime-stat"><span>情绪波动</span><b>${escapeHtml(String(emotionalCount))}</b></div>
           <div class="exp-runtime-stat"><span>平稳样本</span><b>${escapeHtml(String(calmCount))}</b></div>
@@ -28240,7 +28441,7 @@ $("#addUserForm").addEventListener("submit", async (event) => {
     user_id: userId,
     enabled: true,
     nickname: form.get("nickname") || "",
-  }), "已添加私聊对象", event.submitter);
+  }), "已添加用户档案", event.submitter);
   if (saved) event.currentTarget.reset();
 });
 

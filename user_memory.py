@@ -104,6 +104,7 @@ from .dreaming import (
     weighted_unique_fragment_sample,
 )
 from .helpers import _date_key, _normalize_photo_subject_owner, _now_ts, _photo_subject_owner_prompt_label, _safe_float, _safe_int, _single_line, _strip_internal_message_blocks, _today_key
+from .relationship_policy import relationship_stage_for_score, relationship_stage_prompt
 from .planning import (
     build_daily_plan_prompt,
     build_detail_enhancement_prompt,
@@ -6744,6 +6745,12 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
             return ""
         profile = self._relationship_profile(user)
         sections = ["【私聊互动策略】"]
+        policy = (
+            getattr(self, "relationship_stage_policy", None)
+            if bool(getattr(self, "enable_custom_relationship_stage_policy", False))
+            else None
+        )
+        sections.append(relationship_stage_prompt(user.get("relationship_score", 0), policy))
         preference = _single_line(profile.get("preference"), 40)
         intent_injection = self._format_intent_relationship_injection(user)
         if preference and preference != "普通":
@@ -7670,8 +7677,14 @@ Bot 主动后用户回复次数：{reply_count}
 
     def _format_relationship_summary(self, user: dict[str, Any]) -> str:
         profile = self._relationship_profile(user)
+        policy = (
+            getattr(self, "relationship_stage_policy", None)
+            if bool(getattr(self, "enable_custom_relationship_stage_policy", False))
+            else None
+        )
+        stage = relationship_stage_for_score(user.get("relationship_score", 0), policy)["phase"]
         return (
-            f"{profile['level']}｜回复率 {profile['reply_rate_label']}｜"
+            f"亲密度 {stage['label']}｜互动距离 {profile['level']}｜回复率 {profile['reply_rate_label']}｜"
             f"偏好 {profile['preference']}"
         )
 

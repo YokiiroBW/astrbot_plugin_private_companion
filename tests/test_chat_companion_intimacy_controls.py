@@ -2,12 +2,21 @@ from __future__ import annotations
 
 import ast
 from copy import deepcopy
+import importlib.util
 from pathlib import Path
 import re
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_relationship_policy_module():
+    spec = importlib.util.spec_from_file_location("chat_relationship_policy_test", ROOT / "relationship_policy.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    return module
 
 
 def _class_method(path: Path, class_name: str, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
@@ -38,11 +47,7 @@ def _compile_static_method(path: Path, class_name: str, method_name: str) -> obj
 
 class ChatCompanionIntimacyControlTests(unittest.TestCase):
     def test_projection_is_bounded_and_has_the_public_contract(self) -> None:
-        projection = _compile_static_method(
-            ROOT / "page_api.py",
-            "PrivateCompanionPageApi",
-            "_relationship_intimacy_projection",
-        )
+        projection = _load_relationship_policy_module().relationship_stage_for_score
         cases = {
             -1200: ("deeply_distant", "极度疏离"),
             -801: ("deeply_distant", "极度疏离"),
@@ -58,15 +63,20 @@ class ChatCompanionIntimacyControlTests(unittest.TestCase):
             with self.subTest(value=value):
                 result = projection(value)
                 self.assertEqual(
-                    {"value", "band", "phase", "min", "max", "trend"},
+                    {"value", "band", "phase", "stages", "stage_index", "stage_progress", "min", "max", "trend", "authority", "read_only", "schema_version"},
                     set(result),
                 )
                 self.assertEqual(value, result["value"])
                 self.assertEqual(phase_label, result["band"])
-                self.assertEqual({"key": phase_key, "label": phase_label}, result["phase"])
+                self.assertEqual(phase_key, result["phase"]["key"])
+                self.assertEqual(phase_label, result["phase"]["label"])
+                self.assertEqual(8, len(result["stages"]))
                 self.assertEqual(-1200, result["min"])
                 self.assertEqual(1200, result["max"])
                 self.assertEqual("unknown", result["trend"])
+                self.assertEqual("private_companion.relationship_score", result["authority"])
+                self.assertTrue(result["read_only"])
+                self.assertEqual("chat.relationship_projection.v1", result["schema_version"])
         self.assertEqual(-1200, projection(-99999)["value"])
         self.assertEqual(1200, projection(99999)["value"])
 
@@ -146,10 +156,10 @@ class ChatCompanionIntimacyControlTests(unittest.TestCase):
         bindings = source[bind_start:bind_end]
         self.assertIn('type="number"', editor)
         self.assertIn('name="companion_intimacy"', editor)
-        self.assertIn("当前亲密阶段", editor)
+        self.assertIn("当前亲密度阶段", editor)
         self.assertIn("不影响 P4 好感、黑屋、审核或安全权限", editor)
         self.assertNotIn('type="range"', editor)
-        self.assertNotIn("relationship_score", source)
+        self.assertNotIn('name="relationship_score"', editor)
         self.assertIn('postJson("/user/update", { user_id: detail.user_id, companion_intimacy: value })', bindings)
         self.assertIn("Number.isInteger(value)", bindings)
         self.assertIn("value < -1200 || value > 1200", bindings)
