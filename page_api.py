@@ -131,6 +131,48 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         self.plugin = plugin
         self._schema_key_index_cache: dict[str, Any] | None = None
 
+    @staticmethod
+    def _relationship_intimacy_projection(value: int) -> dict[str, Any]:
+        """Return the admin-facing phase for the legacy companion baseline only."""
+        score = max(-1200, min(1200, int(value)))
+        if score <= -801:
+            phase_key, phase_label = "deeply_distant", "极度疏离"
+        elif score <= -401:
+            phase_key, phase_label = "strongly_distant", "强烈疏离"
+        elif score < 0:
+            phase_key, phase_label = "distant", "疏离"
+        elif score <= 199:
+            phase_key, phase_label = "acquaintance", "初识"
+        elif score <= 599:
+            phase_key, phase_label = "familiar", "熟悉"
+        elif score <= 899:
+            phase_key, phase_label = "close", "亲近"
+        elif score < 1200:
+            phase_key, phase_label = "intimate", "亲密"
+        else:
+            phase_key, phase_label = "deeply_bonded", "深度联结"
+        return {
+            "value": score,
+            "band": phase_label,
+            "phase": {"key": phase_key, "label": phase_label},
+            "min": -1200,
+            "max": 1200,
+            "trend": "unknown",
+        }
+
+    @staticmethod
+    def _p4_page_status_projection() -> dict[str, Any]:
+        """Return a fixed page-safe P4 status without resolving any person."""
+        return {
+            "schema_version": "chat.p4.page_status.v1",
+            "scope": "chat_event_only",
+            "reply_gate": "host_verified_event_only",
+            "warmth": "host_verified_event_only",
+            "confinement": "not_exposed_to_page",
+            "manual_review": "not_migrated",
+            "action_available": False,
+        }
+
     def _relationship_panel(
         self,
         user_id: str,
@@ -153,8 +195,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         else:
             reply_band = "low"
 
-        score = self._int(user.get("relationship_score"))
-        basis = "close" if score >= 55 else "familiar" if score >= 3 else "initial"
+        relationship_intimacy = self._relationship_intimacy_projection(self._int(user.get("relationship_score")))
         memory_phase = {"status": "unavailable", "phase": "unknown", "momentum_band": "unknown"}
         getter = getattr(self.plugin, "_memory_companion_peek_relationship_phase", None)
         session_id = self._single_line(user.get("umo"), 200)
@@ -177,8 +218,12 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "pending_observation_count": max(0, self._int(worldbook_member.get("pending_observation_count"))) if isinstance(worldbook_member, dict) else 0,
         }
         return {
-            "relationship_basis": {"band": basis},
+            "relationship_basis": {
+                "value": relationship_intimacy["value"],
+                "band": relationship_intimacy["phase"]["label"],
+            },
             "relationship_stage": self._single_line(relationship_stage, 24) or "unclassified",
+            "relationship_intimacy": relationship_intimacy,
             "interaction": {"inbound_count": inbound, "reply_count": replies, "reply_band": reply_band},
             "memory_phase": memory_phase,
             "network": network,
@@ -283,6 +328,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         register = self.plugin.context.register_web_api
         routes = [
             ("/overview", self.get_overview, ["GET"], "Private Companion Page overview"),
+            ("/ops/status", self.get_ops_status, ["GET"], "Private Companion Page safe P4 status"),
             ("/expression-library", self.get_expression_library, ["GET"], "Private Companion Page expression library"),
             ("/expression-library/update", self.update_expression_library, ["POST"], "Private Companion Page update expression library"),
             ("/users", self.list_users, ["GET"], "Private Companion Page users"),
@@ -397,6 +443,10 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         ]
         for path, handler, methods, desc in routes:
             register(f"{PAGE_API_PREFIX}{path}", handler, methods, desc)
+
+    async def get_ops_status(self) -> dict[str, Any]:
+        """Expose only the page-safe P4 status; no identity or ledger lookup."""
+        return self._ok({"p4_runtime": self._p4_page_status_projection()})
 
     async def get_overview(self) -> dict[str, Any]:
         start = time.perf_counter()
@@ -9824,6 +9874,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
         relationship_state = self._emotion_relationship_state_summary(rel_state)
         pending_emotion_judgement = self._emotion_pending_judgement_summary(user.get("pending_emotion_judgement"))
         last_emotion_judgement_error = self._single_line(user.get("last_emotion_judgement_error"), 160)
+        relationship_intimacy = self._relationship_intimacy_projection(self._int(user.get("relationship_score")))
         return {
             "user_id": user_id_text,
             "display_name": display_name,
@@ -9894,6 +9945,11 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "reply_count": user.get("reply_count", 0),
             "proactive_sent_count": user.get("proactive_sent_count", 0),
             "relationship_score": user.get("relationship_score", 0),
+            "relationship_basis": {
+                "value": relationship_intimacy["value"],
+                "band": relationship_intimacy["phase"]["label"],
+            },
+            "relationship_intimacy": relationship_intimacy,
             "relationship_stage": relationship_stage,
             "relationship_state": relationship_state,
             "pending_emotion_judgement": pending_emotion_judgement,

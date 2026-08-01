@@ -14,6 +14,21 @@ from .helpers import _safe_int
 
 
 class PrivateCompanionPageApiUsersGroupsMixin:
+    @staticmethod
+    def _relationship_score_input(value: Any) -> int:
+        """Parse the dedicated manual companion intimacy baseline field."""
+        if isinstance(value, bool):
+            raise ValueError("relationship_score must be an integer")
+        if isinstance(value, int):
+            score = value
+        elif isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+            score = int(value.strip())
+        else:
+            raise ValueError("relationship_score must be an integer")
+        if not -1200 <= score <= 1200:
+            raise ValueError("relationship_score must be between -1200 and 1200")
+        return score
+
     async def list_users(self) -> dict[str, Any]:
         start = time.perf_counter()
         try:
@@ -49,6 +64,7 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                 relationship_stage=str(detail.get("relationship_stage") or ""),
                 worldbook_member=worldbook_member,
             )
+            detail["p4_runtime"] = self._p4_page_status_projection()
             route_status_getter = getattr(self.plugin, "_private_delivery_route_status", None)
             delivery_route = route_status_getter(user_id, user) if callable(route_status_getter) else {}
             detail.update(
@@ -81,6 +97,15 @@ class PrivateCompanionPageApiUsersGroupsMixin:
         user_id = str(payload.get("user_id", "")).strip()
         if not user_id:
             return self._error("缺少 user_id")
+        relationship_score = None
+        intimacy_keys = [key for key in ("companion_intimacy", "relationship_score") if key in payload]
+        if len(intimacy_keys) > 1:
+            return self._error("陪伴亲密度字段不能重复提交")
+        if intimacy_keys:
+            try:
+                relationship_score = self._relationship_score_input(payload.get(intimacy_keys[0]))
+            except ValueError as exc:
+                return self._error(str(exc))
         try:
             action_message = ""
             async with self.plugin._data_lock:
@@ -105,6 +130,8 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                     if role:
                         user["relationship_role"] = role
                         expression_voice_needs_refresh = role != previous_role
+                if relationship_score is not None:
+                    user["relationship_score"] = relationship_score
                 if "proactive_daily_limit" in payload:
                     user["proactive_daily_limit"] = _safe_int(payload.get("proactive_daily_limit"), -1, -1, 30)
                 for key in (

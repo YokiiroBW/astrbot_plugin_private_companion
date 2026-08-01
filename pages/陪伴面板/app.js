@@ -12313,7 +12313,7 @@ function renderUsers() {
     ? rows.map((user) => `
       <tr data-user-id="${escapeHtml(user.user_id)}" class="${user.user_id === state.selectedUserId ? "is-selected" : ""}">
         <td class="user-cell identity"><strong title="${escapeHtml(user.display_name || user.nickname || user.user_id)}">${escapeHtml(user.display_name || user.nickname || user.user_id)}</strong> ${userPlatformBadge(user)}${Array.isArray(user.alias_user_ids) && user.alias_user_ids.length ? ` <span class="badge ok" title="${escapeHtml(user.alias_user_ids.join("\\n"))}">已合并 ${escapeHtml(user.alias_user_ids.length)} 个身份</span>` : ""}<br><span class="user-id-line"><span class="muted mono" title="${escapeHtml(user.user_id)}">${escapeHtml(user.user_id)}</span><button type="button" class="copy-id-btn" data-copy-user-id="${escapeHtml(user.user_id)}">复制</button></span></td>
-        <td class="user-cell relation"><span class="badge ${user.enabled ? "" : "off"}">${escapeHtml(user.enabled ? "启用" : "停用")}</span> <span class="badge">${escapeHtml(user.relationship_role_label || "次要用户")}</span> <span class="muted">${escapeHtml(user.relationship_stage || "未分层")}</span><br><span>分数 ${escapeHtml(user.relationship_score)}</span></td>
+        <td class="user-cell relation"><span class="badge ${user.enabled ? "" : "off"}">${escapeHtml(user.enabled ? "启用" : "停用")}</span> <span class="badge">${escapeHtml(user.relationship_role_label || "次要用户")}</span> <span class="muted">${escapeHtml(user.relationship_stage || "未分层")}</span><br><span>陪伴亲密度 ${escapeHtml(user.relationship_intimacy?.value ?? 0)} · ${escapeHtml(user.relationship_intimacy?.phase?.label || user.relationship_intimacy?.band || "初识")}</span></td>
         <td class="user-cell compact">入站 ${escapeHtml(user.inbound_count)} · 回复 ${escapeHtml(user.reply_count)}<br><span class="muted">记忆 ${escapeHtml(user.memory_items)} 条</span></td>
         <td class="user-cell proactive"><span>今日 ${escapeHtml(user.sent_today)} · 总计 ${escapeHtml(user.proactive_sent_count)}</span><br><span class="muted truncate" title="${escapeHtml(user.next_proactive || "")}">${escapeHtml(user.next_proactive)}</span></td>
         <td class="user-cell recent">${escapeHtml(user.last_seen)}<br><span class="muted">上次主动 ${escapeHtml(user.last_sent)}</span></td>
@@ -12383,8 +12383,9 @@ async function renderUserDetail(forceFetch = false) {
       <label>每日主动 <input name="proactive_daily_limit" type="number" min="-1" max="30" step="1" value="${escapeHtml(detail.proactive_daily_limit ?? -1)}" /></label>
       <button type="submit">保存</button>
     </form>
+    ${renderCompanionIntimacyEditor(detail)}
     <div class="visual-strip">
-      ${scoreGauge("关系分", detail.relationship_score || 0, -20, 40)}
+      ${scoreGauge("陪伴亲密度", detail.relationship_intimacy?.value ?? 0, -1200, 1200)}
       ${scoreGauge("今日主动", detail.sent_today || 0, 0, proactiveGaugeMax(detail.sent_today, detail.effective_daily_limit, detail.effective_daily_limit_unlimited, state.overview?.private?.max_daily_messages || 8))}
       ${miniStat("片段", detail.dialogue_episode_count || (detail.dialogue_episodes || []).length)}
       ${miniStat("未完话头", Array.isArray(detail.open_loops) ? activeOpenLoopItems(detail.open_loops).length : (detail.open_loop_count || 0))}
@@ -12396,6 +12397,7 @@ async function renderUserDetail(forceFetch = false) {
       ${renderPrivateDeliveryRoute(detail)}
       ${renderPrivateBehaviorHabits(detail)}
       ${emotionGateBlock(detail)}
+      ${renderUserP4RuntimeStatus(detail.p4_runtime)}
       ${userWorldbookBlock(detail.worldbook_member)}
       ${detailBlock("最近对话", "", [["用户消息", detail.last_user_message || ""], ["陪伴回复", detail.last_companion_message || ""]])}
       ${renderOpenLoopBlock(detail)}
@@ -12407,19 +12409,57 @@ async function renderUserDetail(forceFetch = false) {
   bindUserActions(detail);
 }
 
+function renderCompanionIntimacyEditor(detail) {
+  const intimacy = detail?.relationship_intimacy && typeof detail.relationship_intimacy === "object" ? detail.relationship_intimacy : {};
+  const min = Number.isInteger(Number(intimacy.min)) ? Number(intimacy.min) : -1200;
+  const max = Number.isInteger(Number(intimacy.max)) ? Number(intimacy.max) : 1200;
+  const rawValue = Number(intimacy.value);
+  const value = Number.isInteger(rawValue) ? Math.max(min, Math.min(max, rawValue)) : 0;
+  const phase = intimacy.phase && typeof intimacy.phase === "object" ? intimacy.phase : {};
+  const phaseLabel = String(phase.label || intimacy.band || "初识");
+  const trend = String(intimacy.trend || "unknown");
+  const trendLabel = trend === "rising" ? "正在升温" : trend === "cooling" ? "正在降温" : "变化轨迹暂未记录";
+  return `<section class="companion-intimacy-card" aria-labelledby="companionIntimacyTitle">
+    <div class="companion-intimacy-head"><div><span class="relationship-kicker">COMPANION BASELINE</span><h3 id="companionIntimacyTitle">陪伴亲密度</h3></div><strong class="companion-intimacy-value">${value}</strong></div>
+    <div class="companion-intimacy-meta"><span class="companion-intimacy-phase"><span>当前亲密阶段</span><strong>${escapeHtml(phaseLabel)}</strong></span><span class="muted">范围 ${min} 到 ${max} · ${escapeHtml(trendLabel)}</span></div>
+    <form id="relationshipScoreForm" class="inline-form companion-intimacy-form">
+      <label>直接填写亲密度 <input id="relationshipScoreNumber" name="companion_intimacy" type="number" min="${min}" max="${max}" step="1" value="${value}" required /></label>
+      <span class="muted companion-intimacy-note">仅调整陪伴关系基础；不影响 P4 好感、黑屋、审核或安全权限。</span>
+      <button type="submit">保存亲密度</button>
+    </form>
+  </section>`;
+}
+
 function renderRelationshipPanel(panel) {
   const data = panel && typeof panel === "object" ? panel : {};
-  const basis = data.relationship_basis && typeof data.relationship_basis === "object" ? data.relationship_basis : {};
+  const intimacy = data.relationship_intimacy && typeof data.relationship_intimacy === "object" ? data.relationship_intimacy : {};
   const interaction = data.interaction && typeof data.interaction === "object" ? data.interaction : {};
   const memory = data.memory_phase && typeof data.memory_phase === "object" ? data.memory_phase : {};
   const network = data.network && typeof data.network === "object" ? data.network : {};
-  return detailBlock("Relationship", "Read-only local projection", [
-    ["Basis", basis.band || "initial"],
-    ["Stage", data.relationship_stage || "unclassified"],
-    ["Interaction", `${interaction.inbound_count || 0} inbound, ${interaction.reply_count || 0} replies (${interaction.reply_band || "unknown"})`],
-    ["Memory phase", `${memory.phase || "unknown"} (${memory.status || "unavailable"})`],
-    ["Worldbook", `${network.status || "not_registered"}, ${network.pending_observation_count || 0} pending`],
-    ["Reply temperature", data.reply_temperature?.status || "live_chat_only"],
+  const momentumLabels = { rising: "正在升温", cooling: "正在降温", steady: "保持稳定", unknown: "暂不可确认" };
+  return detailBlock("关系面板", "好感、当前状态和上下文会在真实聊天中合成为本轮最终回复温度。", [
+    ["陪伴亲密度", `${Number.isInteger(Number(intimacy.value)) ? Number(intimacy.value) : 0} / ${Number.isInteger(Number(intimacy.min)) ? Number(intimacy.min) : -1200} 到 ${Number.isInteger(Number(intimacy.max)) ? Number(intimacy.max) : 1200}`],
+    ["当前亲密阶段", intimacy.phase?.label || intimacy.band || "初识"],
+    ["变化轨迹", intimacy.trend === "rising" ? "正在升温" : intimacy.trend === "cooling" ? "正在降温" : "暂未记录变化轨迹"],
+    ["陪伴阶段", data.relationship_stage || "未分层"],
+    ["互动回应", `${interaction.reply_band || "暂无样本"} · 入站 ${Number(interaction.inbound_count || 0)} / 回复 ${Number(interaction.reply_count || 0)}`],
+    ["记忆关系阶段", `${memory.phase || "暂不可用"} · ${momentumLabels[memory.momentum_band] || "暂不可确认"}`],
+    ["关系网", `${network.status || "未登记节点"} · 待观察 ${Number(network.pending_observation_count || 0)}`],
+    ["回复温度", data.reply_temperature?.status === "live_chat_only" ? "仅在真实聊天中合成" : (data.reply_temperature?.status || "仅在真实聊天中合成")],
+  ]);
+}
+
+function renderUserP4RuntimeStatus(status) {
+  const p4 = status && typeof status === "object" ? status : {};
+  const gateLabel = p4.reply_gate === "host_verified_event_only" ? "真实聊天事件内生效" : "暂不可确认";
+  const warmthLabel = p4.warmth === "host_verified_event_only" ? "仅由已验证聊天事件决定" : "暂不可确认";
+  const confinementLabel = p4.confinement === "not_exposed_to_page" ? "页面不读取个人黑屋状态" : "暂不可确认";
+  const reviewLabel = p4.manual_review === "not_migrated" ? "候选生产尚未迁移，页面不能审核" : "暂不可确认";
+  return detailBlock("P4 安全回复保护", "黑屋和安全温度只在 AstrBot 已验证身份的真实聊天中判断；本页不提供审核、释放或结算操作。", [
+    ["回复防护", gateLabel],
+    ["安全温度", warmthLabel],
+    ["黑屋状态", confinementLabel],
+    ["人工审核", reviewLabel],
   ]);
 }
 
@@ -13589,6 +13629,23 @@ function bindUserActions(detail) {
       await renderUserDetail(true);
     }
   };
+  const scoreForm = $("#relationshipScoreForm");
+  const scoreNumber = $("#relationshipScoreNumber");
+  scoreForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const value = Number(scoreNumber?.value);
+    if (!Number.isInteger(value) || value < -1200 || value > 1200) {
+      showToast("陪伴亲密度必须是 -1200 到 1200 的整数", "error");
+      return;
+    }
+    const saved = await runAction(
+      () => postJson("/user/update", { user_id: detail.user_id, companion_intimacy: value }),
+      "已保存陪伴亲密度",
+      event.submitter,
+      { reload: false },
+    );
+    if (saved) await refreshSelectedUserDetail();
+  });
   document.querySelector("[data-private-learning-clear]")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     if (!requireSecondClick(button, `private-learning-clear:${detail.user_id}`, "再次点击清空该用户的行为习惯", "再次点击清空")) return;
