@@ -2363,6 +2363,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
                 all_sqlite_items.append(item)
             sqlite_status = {**sqlite_status, "items": all_sqlite_items}
             passive_no_reply = self._passive_no_reply_summary(data)
+            passive_reply_lifecycle = self._passive_reply_lifecycle_summary(data)
             screen_companion = self._screen_companion_summary(data)
             qzone = self._qzone_summary(data)
             all_recent_events = self._troubleshooting_recent_events(
@@ -2431,6 +2432,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
                     "image_api_endpoints": self._troubleshooting_image_api_endpoints(),
                     "recent_photo_generations": self._recent_photo_generation_summary(data),
                     "passive_no_reply": passive_no_reply,
+                    "passive_reply_lifecycle": passive_reply_lifecycle,
                     "prompt_injections": self._prompt_injection_summary(data),
                     "screen_companion": screen_companion,
                     "qzone": qzone,
@@ -5215,6 +5217,37 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "hidden_obsolete": hidden_obsolete,
             "max_age_seconds": max_age_seconds,
         }
+
+    def _passive_reply_lifecycle_summary(self, data: dict[str, Any]) -> dict[str, Any]:
+        raw = data.get("passive_reply_lifecycle")
+        if not isinstance(raw, dict):
+            return {"items": [], "last_ts": 0.0}
+        items: list[dict[str, Any]] = []
+        for raw_item in raw.get("items", []) if isinstance(raw.get("items"), list) else []:
+            if not isinstance(raw_item, dict):
+                continue
+            stages: list[dict[str, Any]] = []
+            for raw_stage in raw_item.get("stages", []) if isinstance(raw_item.get("stages"), list) else []:
+                if not isinstance(raw_stage, dict):
+                    continue
+                stages.append(
+                    {
+                        "stage": self._single_line(raw_stage.get("stage"), 32),
+                        "ts": self._float(raw_stage.get("ts")),
+                        "reason_code": self._single_line(raw_stage.get("reason_code"), 140),
+                    }
+                )
+            items.append(
+                {
+                    "trace_id": self._single_line(raw_item.get("trace_id"), 24),
+                    "last_stage": self._single_line(raw_item.get("last_stage"), 32),
+                    "last_ts": self._float(raw_item.get("last_ts")),
+                    "elapsed_ms": max(0, self._int(raw_item.get("elapsed_ms"))),
+                    "stages": stages[-12:],
+                }
+            )
+        items.sort(key=lambda item: self._float(item.get("last_ts")), reverse=True)
+        return {"items": items[:60], "last_ts": self._float(raw.get("last_ts"))}
 
     def _active_token_failures(
         self,
@@ -11883,6 +11916,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "enable_proactive_only_mode",
             "enable_auto_user_profile_creation",
             "enable_custom_relationship_stage_policy",
+            "enable_relationship_content_tiers",
             "enable_proactive_chat_integration",
             "enable_mai_style_integration",
             "enable_companion_memory",
@@ -13207,6 +13241,11 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "relationship_stage_policy",
             "relationship_positive_stage_cap_key",
             "normal_interaction_band_cap",
+            "enable_relationship_content_tiers",
+            "enable_flirt_content_tier",
+            "enable_adult_content_tier",
+            "adult_content_owner_confirmed",
+            "adult_content_require_turn_consent",
             "owner_exclusive_label",
             "owner_exclusive_tone",
             "owner_exclusive_address_style",
@@ -15181,6 +15220,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "NARRATION_PROVIDER_ID": "narration_provider_id",
             "HISTORY_SUMMARY_PROVIDER_ID": "history_summary_provider_id",
             "RESPONSE_REVIEW_PROVIDER_ID": "response_review_provider_id",
+            "ADULT_CONTENT_PROVIDER_ID": "adult_content_provider_id",
             "SMART_SILENCE_PROVIDER_ID": "smart_silence_provider_id",
             "PROACTIVE_PERSONA_JUDGE_PROVIDER_ID": "proactive_persona_judge_provider_id",
             "TROUBLESHOOTING_PROVIDER_ID": "troubleshooting_provider_id",
@@ -15681,6 +15721,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "enable_proactive_only_mode",
             "enable_auto_user_profile_creation",
             "enable_custom_relationship_stage_policy",
+            "enable_relationship_content_tiers",
             "enable_mai_style_integration",
             "enable_companion_memory",
             "enable_expression_learning",
@@ -15891,6 +15932,11 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             "relationship_stage_policy",
             "relationship_positive_stage_cap_key",
             "normal_interaction_band_cap",
+            "enable_relationship_content_tiers",
+            "enable_flirt_content_tier",
+            "enable_adult_content_tier",
+            "adult_content_owner_confirmed",
+            "adult_content_require_turn_consent",
             "owner_exclusive_label",
             "owner_exclusive_tone",
             "owner_exclusive_address_style",

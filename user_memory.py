@@ -5277,6 +5277,30 @@ Local classifier result:
         )
         return any(re.search(pattern, response, re.IGNORECASE) for pattern in denial_patterns)
 
+    @staticmethod
+    def _response_content_tier(review_event: Any | None) -> str:
+        decision = getattr(review_event, "_private_companion_expression_decision", None) if review_event is not None else None
+        tier = str(decision.get("content_tier") or "normal").strip().lower() if isinstance(decision, dict) else "normal"
+        return tier if tier in {"normal", "flirt", "adult"} else "normal"
+
+    @staticmethod
+    def _response_contains_explicit_adult_content(value: Any) -> bool:
+        text = _single_line(value, 1200).lower()
+        if not text:
+            return False
+        return bool(
+            re.search(
+                r"nsfw|色情|露骨|性行为|性交|做爱|口交|肛交|阴茎|阴道|射精|高潮|"
+                r"裸体|全裸|性器官|乳房",
+                text,
+                re.IGNORECASE,
+            )
+        )
+
+    @staticmethod
+    def _content_tier_boundary_reply() -> str:
+        return "这个尺度我先不往露骨方向展开，我们换成更含蓄一点的说法吧。"
+
     async def _review_and_rewrite_response(
         self,
         user: dict[str, Any],
@@ -5309,6 +5333,13 @@ Local classifier result:
                     _single_line(fallback, 160),
                 )
                 return fallback
+        content_tier = self._response_content_tier(review_event)
+        if content_tier != "adult" and self._response_contains_explicit_adult_content(response_text):
+            logger.warning(
+                "[PrivateCompanion] 回复超出统一内容尺度，已本地收敛: tier=%s",
+                content_tier,
+            )
+            return self._content_tier_boundary_reply()
         if not self._passive_response_review_enabled():
             return self._fallback_temporal_or_continuity_confused_reply(inbound_text, response_text, user=user) or response_text
         flags = self._response_review_flags(response_text, user, inbound_text=inbound_text)
@@ -5389,6 +5420,9 @@ Local classifier result:
 【回复风格】
 {reply_style or '（保持当前私聊的自然表达）'}
 
+【统一内容尺度】
+{content_tier}；normal 不升级暧昧或成人内容，flirt 只允许非露骨暧昧，adult 也只能承接本轮明确同意的合法成年人私聊。
+
 {attribution_guard}
 
 【本轮真实创作记录】
@@ -5420,11 +5454,18 @@ Local classifier result:
             setattr(review_event, "_private_companion_response_review_fallback_text", response_text)
         started = time.perf_counter()
         try:
+            review_provider_id = self._task_provider(self.response_review_provider_id, self.mai_style_provider_id)
+            if content_tier == "adult":
+                review_provider_id = _single_line(getattr(self, "adult_content_provider_id", ""), 160)
+                if not review_provider_id:
+                    logger.warning("[PrivateCompanion] 成人内容复核缺少指定 Provider，跳过二次模型调用")
+                    return response_text
             rewritten = await self._llm_call(
                 prompt,
                 max_tokens=260,
-                provider_id=self._task_provider(self.response_review_provider_id, self.mai_style_provider_id),
+                provider_id=review_provider_id,
                 task="response_review",
+                strict_provider=content_tier == "adult",
             )
         except Exception as exc:
             logger.warning(
@@ -6153,6 +6194,7 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
         bot_state: dict[str, Any] | None = None,
         schedule: dict[str, Any] | None = None,
         message_intent: dict[str, Any] | None = None,
+        content_policy: dict[str, Any] | None = None,
     ):
         role_getter = getattr(self, "_private_user_role", None)
         try:
@@ -6162,6 +6204,7 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
         relationship_mode = str(user.get("relationship_mode") or "normal")
         if role == "owner" and relationship_mode == "owner_exclusive":
             relationship_baseline = {
+                "stage_key": "owner_exclusive",
                 "tone": _single_line(getattr(self, "owner_exclusive_tone", "温暖、亲近、稳定"), 120),
                 "address_level": _single_line(
                     getattr(self, "owner_exclusive_address_style", "优先使用已确认的专属称呼"),
@@ -6188,6 +6231,7 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
             )
             stage = relationship_stage_for_score(user.get("relationship_score", 0), policy)["phase"]
             relationship_baseline = {
+                "stage_key": stage.get("key"),
                 "tone": stage.get("tone"),
                 "address_level": stage.get("address_level"),
                 "proactive_care_limit": stage.get("proactive_care_limit"),
@@ -6223,6 +6267,7 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
                 "relationship_role": role,
                 "relationship_mode": relationship_mode,
                 "relationship_baseline": relationship_baseline,
+                "relationship_stage": relationship_baseline.get("stage_key"),
                 "normal_interaction_band_cap": getattr(self, "normal_interaction_band_cap", "warm"),
                 "current_interaction": interaction,
                 "administrator_override": manual_override,
@@ -6231,6 +6276,7 @@ bot_promises 只记录 Bot 明确承诺要提醒、记住、转述、发送或�
                 "message_intent": message_intent if isinstance(message_intent, dict) else (user.get("intent_profile") if isinstance(user.get("intent_profile"), dict) else {}),
                 "proactive_candidate": proactive_candidate or {},
                 "safety_constraints": safety,
+                "content_policy": content_policy or {},
             }
         )
 

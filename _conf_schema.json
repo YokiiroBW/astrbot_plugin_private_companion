@@ -278,6 +278,48 @@
         "hint": "普通用户的当前互动状态最多到这里。管理员账户与专属关系不受此温度上限影响。",
         "default": "warm"
       },
+      "enable_relationship_content_tiers": {
+        "description": "关系内容尺度",
+        "type": "bool",
+        "hint": "把日常、含蓄暧昧和成人私密内容纳入统一表达决策。默认关闭；开启也不会仅凭亲密度自动放宽内容。",
+        "default": false
+      },
+      "enable_flirt_content_tier": {
+        "description": "允许含蓄暧昧档",
+        "type": "bool",
+        "hint": "仅在私聊、长期关系至少达到亲密且当前互动不是回避/受伤时允许；始终保持非露骨。",
+        "default": true,
+        "condition": "enable_relationship_content_tiers"
+      },
+      "enable_adult_content_tier": {
+        "description": "允许成人私密档",
+        "type": "bool",
+        "hint": "高风险总开关。还必须同时满足主要用户、专属关系、爱意互动、私聊、成年确认、当轮明确同意和指定 Provider 精确匹配。",
+        "default": false,
+        "condition": "enable_relationship_content_tiers"
+      },
+      "adult_content_owner_confirmed": {
+        "description": "确认主要用户已成年",
+        "type": "bool",
+        "hint": "这是管理员后台确认，不会从关系分数、用户话术或模型输出自动推断。",
+        "default": false,
+        "condition": "enable_adult_content_tier"
+      },
+      "adult_content_require_turn_consent": {
+        "description": "每轮要求明确同意",
+        "type": "bool",
+        "hint": "建议保持开启。开启后只有当轮消息同时明确请求成人尺度并表达同意时才允许。",
+        "default": true,
+        "condition": "enable_adult_content_tier"
+      },
+      "ADULT_CONTENT_PROVIDER_ID": {
+        "description": "成人私密档指定 Provider",
+        "type": "string",
+        "hint": "只能选择本地或由管理员确认可承载该内容的 Provider。当前会话 Provider 必须与此 ID 精确一致；不可用时直接降级，不回退其他 Provider。",
+        "default": "",
+        "condition": "enable_adult_content_tier",
+        "_special": "select_provider"
+      },
       "owner_exclusive_label": {
         "description": "管理员专属关系名称",
         "type": "string",

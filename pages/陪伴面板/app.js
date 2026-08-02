@@ -1020,6 +1020,7 @@ const featureMeta = {
   enable_proactive_only_mode: ["仅保留主动能力", "只让本插件负责主动私聊调度、生成和发送；普通私聊/群聊放行给默认主链或其他插件。"],
   enable_auto_user_profile_creation: ["新用户默认档案", "首次真实私聊先建立最小用户档案；是否由本插件接管回复、是否允许主动关心分别配置。"],
   enable_custom_relationship_stage_policy: ["亲密度阶段策略", "保留固定八阶段和分数范围，配置每一阶段的标签、语气、称呼尺度与软行为上限。"],
+  enable_relationship_content_tiers: ["关系内容尺度", "把日常、含蓄暧昧和成人私密内容纳入同一表达决策；关系阶段只是必要条件，不会自动授权。"],
   enable_mai_style_integration: ["私聊互动策略", "把相处分寸、偏好和本轮接话方式注入回复。"],
   enable_companion_memory: ["长期画像", "沉淀用户偏好、边界、关系线索和可复用事实。"],
   enable_expression_learning: ["表达方式学习", "从选定私聊或群聊提取抽象表达特征，并按范围用于私聊被动、私聊主动和群聊回复。"],
@@ -1150,6 +1151,7 @@ const featureGroups = [
     keys: [
       "enable_auto_user_profile_creation",
       "enable_custom_relationship_stage_policy",
+      "enable_relationship_content_tiers",
     ],
   },
   {
@@ -1465,6 +1467,11 @@ const configLabels = {
   relationship_stage_policy: "八阶段策略",
   relationship_positive_stage_cap_key: "普通用户长期关系上限阶段",
   normal_interaction_band_cap: "普通用户互动状态上限",
+  enable_flirt_content_tier: "允许含蓄暧昧档",
+  enable_adult_content_tier: "允许成人私密档",
+  adult_content_owner_confirmed: "确认主要用户已成年",
+  adult_content_require_turn_consent: "每轮要求明确同意",
+  ADULT_CONTENT_PROVIDER_ID: "成人私密档指定 Provider",
   owner_exclusive_label: "管理员专属关系名称",
   owner_exclusive_tone: "管理员专属基础表达",
   owner_exclusive_address_style: "管理员专属称呼尺度",
@@ -2030,6 +2037,11 @@ const configDescriptions = {
   relationship_stage_policy: "固定八阶段键与阈值，只编辑显示、语气、称呼尺度和软行为，不能授予权限或绕过 P4。",
   relationship_positive_stage_cap_key: "普通用户的自动与管理员手动调整均不能超过该阶段；owner_exclusive 不受影响。默认是深度联结。",
   normal_interaction_band_cap: "普通用户自动或手动可达到的最高互动状态；亲近和爱意始终只属于主要用户。默认是温暖。",
+  enable_flirt_content_tier: "只允许亲密及以上、私聊且当前互动不是回避或受伤时使用非露骨暧昧表达。",
+  enable_adult_content_tier: "只打开成人档资格检查，不代表自动授权；主要用户、专属关系、爱意、私聊、成年确认、当轮同意和指定 Provider 必须同时成立。",
+  adult_content_owner_confirmed: "仅由管理员在后台确认主要用户已成年；插件不会从亲密度、聊天内容或模型结果推断年龄。",
+  adult_content_require_turn_consent: "开启后每轮都必须在用户当轮消息中识别到明确请求和同意；建议保持开启。",
+  ADULT_CONTENT_PROVIDER_ID: "当前会话必须已经使用此 Provider 才能进入成人档。未配置、不匹配或调用失败时不得回退其他 Provider。",
   owner_exclusive_label: "只修改 owner 专属关系的显示名称，不增加管理或安全权限。",
   owner_exclusive_tone: "专属关系的长期表达基线；当前互动状态仍可使本轮收敛。",
   owner_exclusive_address_style: "优先沿用双方已确认的专属称呼。",
@@ -2622,6 +2634,13 @@ const featureSettingGroups = {
     "emotional_gate_refuse_threshold",
     "emotional_gate_max_hurt_minutes",
   ],
+  enable_relationship_content_tiers: [
+    "enable_flirt_content_tier",
+    "enable_adult_content_tier",
+    "adult_content_owner_confirmed",
+    "adult_content_require_turn_consent",
+    "ADULT_CONTENT_PROVIDER_ID",
+  ],
   enable_mai_style_integration: [
     "default_style",
     "reply_style_prompt",
@@ -2735,6 +2754,18 @@ const featureSettingGroups = {
 };
 
 const featureSettingSections = {
+  enable_relationship_content_tiers: [
+    {
+      title: "普通暧昧",
+      note: "只在亲密及以上的普通私聊中允许非露骨表达；回避或受伤时自动收敛。",
+      keys: ["enable_flirt_content_tier"],
+    },
+    {
+      title: "成人私密边界",
+      note: "成人档不会由关系自动开启；缺少任一条件都会降级，并且绝不回退到其他 Provider。",
+      keys: ["enable_adult_content_tier", "adult_content_owner_confirmed", "adult_content_require_turn_consent", "ADULT_CONTENT_PROVIDER_ID"],
+    },
+  ],
   enable_reply_interception_forward: [
     {
       title: "转发目标与范围",
@@ -3409,6 +3440,11 @@ const featureSettingTypes = {
   default_interaction_band: { type: "select", options: [["avoidant", "回避"], ["hurt", "受伤"], ["relaxed", "放松"], ["lively", "活泼"], ["warm", "温暖"]] },
   relationship_positive_stage_cap_key: { type: "select", options: [["familiar", "熟悉"], ["close", "亲近"], ["intimate", "亲密"], ["deeply_bonded", "深度联结"]] },
   normal_interaction_band_cap: { type: "select", options: [["relaxed", "放松"], ["lively", "活泼"], ["warm", "温暖"]] },
+  enable_flirt_content_tier: { type: "checkbox" },
+  enable_adult_content_tier: { type: "checkbox" },
+  adult_content_owner_confirmed: { type: "checkbox" },
+  adult_content_require_turn_consent: { type: "checkbox" },
+  ADULT_CONTENT_PROVIDER_ID: { type: "provider" },
   owner_exclusive_proactive_limit: { type: "number", min: 0, max: 30, step: 1 },
   default_proactive_enabled: { type: "checkbox" },
   default_proactive_daily_limit: { type: "number", min: 0, max: 30, step: 1 },
@@ -12435,19 +12471,36 @@ function compareUsersForList(a, b) {
   return result * direction;
 }
 
+function renderCompactRelationshipTracks(user) {
+  const intimacy = user.relationship_intimacy || {};
+  const stages = normalizedRelationshipStages(intimacy.stages);
+  const currentStage = String(intimacy.phase?.key || "");
+  const interaction = String(user.current_interaction?.expression_band || "relaxed");
+  const interactionLabel = user.current_interaction?.label || interaction || "放松";
+  const intimacyLabel = intimacy.phase?.label || intimacy.band || "初识";
+  return `
+    <div class="user-relationship-compact">
+      <div class="user-relationship-line"><b>${escapeHtml(intimacyLabel)}</b><span>${escapeHtml(intimacy.value ?? 0)}</span></div>
+      <div class="user-mini-stage-track" aria-label="亲密度阶段 ${escapeHtml(intimacyLabel)}">
+        ${stages.map((stage) => `<i class="${String(stage.key) === currentStage ? "is-current" : ""}" title="${escapeHtml(stage.label)}"></i>`).join("")}
+      </div>
+      <div class="user-relationship-line"><small>互动状态</small><span>${escapeHtml(interactionLabel)}</span></div>
+      <div class="user-mini-stage-track interaction" aria-label="互动状态 ${escapeHtml(interactionLabel)}">
+        ${INTERACTION_BANDS.map(([key, label]) => `<i class="${key === interaction ? "is-current" : ""}" title="${escapeHtml(label)}"></i>`).join("")}
+      </div>
+    </div>`;
+}
+
 function renderUserTableRow(user) {
   const privateEnabled = Boolean(user.private_companion_enabled ?? user.enabled);
   const groupRelationshipEnabled = Boolean(user.group_relationship_enabled);
   const groupProfile = Boolean(user.group_observation_profile);
   const createdText = user.profile_created || (userCreatedTimestamp(user) ? new Date(userCreatedTimestamp(user) * 1000).toLocaleString() : "未知");
-  const interactionLabel = user.current_interaction?.label || user.current_interaction?.expression_band || "放松";
   return `
     <tr data-user-id="${escapeHtml(user.user_id)}" class="${user.user_id === state.selectedUserId ? "is-selected" : ""}">
       <td class="user-cell identity"><strong title="${escapeHtml(user.display_name || user.nickname || user.user_id)}">${escapeHtml(user.display_name || user.nickname || user.user_id)}</strong> ${userPlatformBadge(user)}${user.relationship_role === "owner" ? ` <span class="badge ok">主人</span>` : ""}${groupProfile ? ` <span class="badge">群聊建档</span>` : ""}${Array.isArray(user.alias_user_ids) && user.alias_user_ids.length ? ` <span class="badge ok" title="${escapeHtml(user.alias_user_ids.join("\\n"))}">已合并 ${escapeHtml(user.alias_user_ids.length)} 个身份</span>` : ""}<br><span class="user-id-line"><span class="muted mono" title="${escapeHtml(user.user_id)}">${escapeHtml(user.user_id)}</span><button type="button" class="copy-id-btn" data-copy-user-id="${escapeHtml(user.user_id)}">复制</button></span></td>
-      <td class="user-cell relation"><span class="badge ${privateEnabled ? "ok" : "off"}">${escapeHtml(privateEnabled ? "私聊启用" : "私聊仅观测")}</span> ${groupRelationshipEnabled ? `<span class="badge ok">群关系启用</span>` : ""} <span class="badge">${escapeHtml(user.relationship_role_label || "次要用户")}</span><br><span class="relationship-phase-summary"><b>${escapeHtml(user.relationship_intimacy?.phase?.label || user.relationship_intimacy?.band || "初识")}</b><small>亲密度 ${escapeHtml(user.relationship_intimacy?.value ?? 0)} · 互动 ${escapeHtml(interactionLabel)}</small></span></td>
-      <td class="user-cell compact">${groupProfile ? `观察群 ${escapeHtml(user.observed_group_count || 0)} 个 · 群关系事件 ${escapeHtml(user.group_relationship_event_count || 0)}<br><span class="muted">${escapeHtml(user.private_memory_enabled ? "私聊记忆启用" : "私聊记忆关闭")}</span>` : `入站 ${escapeHtml(user.inbound_count || 0)} · 回复 ${escapeHtml(user.reply_count || 0)}<br><span class="muted">记忆 ${escapeHtml(user.memory_items || 0)} 条</span>`}</td>
-      <td class="user-cell proactive">${privateEnabled ? `<span>今日 ${escapeHtml(user.sent_today || 0)} · 总计 ${escapeHtml(user.proactive_sent_count || 0)}</span><br><span class="muted truncate" title="${escapeHtml(user.next_proactive || "")}">${escapeHtml(user.next_proactive || "暂无主动计划")}</span>` : `<span>不主动触达</span><br><span class="muted">私聊陪伴关闭</span>`}</td>
-      <td class="user-cell recent">${escapeHtml(user.last_seen || "暂无活动")}<br><span class="muted" title="${escapeHtml(createdText)}">建档 ${escapeHtml(createdText)}</span></td>
+      <td class="user-cell relation"><div class="user-role-badges"><span class="badge ${privateEnabled ? "ok" : "off"}">${escapeHtml(privateEnabled ? "私聊启用" : "私聊仅观测")}</span>${groupRelationshipEnabled ? `<span class="badge ok">群关系启用</span>` : ""}<span class="badge">${escapeHtml(user.relationship_role_label || "次要用户")}</span></div>${renderCompactRelationshipTracks(user)}</td>
+      <td class="user-cell status"><div class="user-status-primary">${groupProfile ? `观察群 ${escapeHtml(user.observed_group_count || 0)} 个 · 关系事件 ${escapeHtml(user.group_relationship_event_count || 0)}` : `入站 ${escapeHtml(user.inbound_count || 0)} · 回复 ${escapeHtml(user.reply_count || 0)} · 记忆 ${escapeHtml(user.memory_items || 0)}`}</div><div class="user-status-secondary">${privateEnabled ? `主动 ${escapeHtml(user.sent_today || 0)} / ${escapeHtml(user.proactive_sent_count || 0)} · <span title="${escapeHtml(user.next_proactive || "")}">${escapeHtml(user.next_proactive || "暂无下次主动计划")}</span>` : "不主动触达 · 私聊陪伴关闭"}</div><div class="user-status-meta"><span>${escapeHtml(user.last_seen || "暂无活动")}</span><span title="${escapeHtml(createdText)}">建档 ${escapeHtml(createdText)}</span></div></td>
       <td class="user-cell action"><button type="button" class="table-action ${privateEnabled ? "danger-outline" : ""}" data-user-toggle="${escapeHtml(user.user_id)}">${escapeHtml(privateEnabled ? "关闭私聊" : "开启私聊")}</button></td>
     </tr>`;
 }
@@ -12457,7 +12510,7 @@ function renderUserGroupRows(groupKey, label, note, users, options = {}) {
   const collapsed = options.fixedOpen ? false : Boolean(state.userPlatformCollapsed[groupKey]);
   return `
     <tr class="user-platform-group ${options.owner ? "is-owner-group" : ""}" data-user-platform-group="${escapeHtml(groupKey)}">
-      <td colspan="6"><button type="button" ${options.fixedOpen ? "disabled" : `data-user-platform-toggle="${escapeHtml(groupKey)}"`} aria-expanded="${collapsed ? "false" : "true"}"><span>${options.fixedOpen ? "★" : collapsed ? "▸" : "▾"}</span><b>${escapeHtml(label)}</b><small>${escapeHtml(note)}</small><em>${users.length}</em></button></td>
+      <td colspan="4"><button type="button" ${options.fixedOpen ? "disabled" : `data-user-platform-toggle="${escapeHtml(groupKey)}"`} aria-expanded="${collapsed ? "false" : "true"}"><span>${options.fixedOpen ? "★" : collapsed ? "▸" : "▾"}</span><b>${escapeHtml(label)}</b><small>${escapeHtml(note)}</small><em>${users.length}</em></button></td>
     </tr>
     ${collapsed ? "" : users.map(renderUserTableRow).join("")}`;
 }
@@ -12482,16 +12535,19 @@ function renderUsers() {
     ["telegram", "Telegram", "Telegram 适配器"],
     ["web_other", "网页 / 其他", "AstrBot WebChat 与其他适配器"],
   ];
-  const groupedRows = [
-    renderUserGroupRows("owner", "主要用户", "主人始终置顶，不受排序字段影响", owners, { fixedOpen: true, owner: true }),
-    ...groupSpecs.map(([groupKey, label, note]) => renderUserGroupRows(
+  const ownerWrap = $("#userOwnerTableWrap");
+  const ownerRows = $("#userOwnerRows");
+  if (ownerWrap && ownerRows) {
+    ownerWrap.hidden = owners.length === 0;
+    ownerRows.innerHTML = owners.map(renderUserTableRow).join("");
+  }
+  const groupedRows = groupSpecs.map(([groupKey, label, note]) => renderUserGroupRows(
       groupKey,
       label,
       note,
       regularRows.filter((user) => userPlatformGroup(user) === groupKey).sort(compareUsersForList),
-    )),
-  ].join("");
-  $("#userRows").innerHTML = rows.length ? groupedRows : `<tr><td class="empty" colspan="6">暂无用户档案</td></tr>`;
+    )).join("");
+  $("#userRows").innerHTML = regularRows.length ? groupedRows : `<tr><td class="empty" colspan="4">暂无普通用户档案</td></tr>`;
   document.querySelectorAll("[data-user-platform-toggle]").forEach((button) => {
     button.addEventListener("click", () => {
       const key = button.dataset.userPlatformToggle || "web_other";
@@ -21095,6 +21151,11 @@ function featureRelatedSettings(key) {
       main_user_mention_voice_prompt: "",
       relationship_positive_stage_cap_key: "deeply_bonded",
       normal_interaction_band_cap: "warm",
+      enable_flirt_content_tier: true,
+      enable_adult_content_tier: false,
+      adult_content_owner_confirmed: false,
+      adult_content_require_turn_consent: true,
+      ADULT_CONTENT_PROVIDER_ID: "",
     };
     return Object.prototype.hasOwnProperty.call(defaults, name) ? defaults[name] : undefined;
   };
@@ -21196,6 +21257,15 @@ function featureSettingVisibleForCurrentMode(featureKey, settingKey, settings = 
     if (Object.prototype.hasOwnProperty.call(state.featureDraft || {}, name)) return state.featureDraft[name];
     return Object.prototype.hasOwnProperty.call(settings, name) ? settings[name] : fallback;
   };
+  if (featureKey === "enable_relationship_content_tiers") {
+    const adultOnly = new Set([
+      "adult_content_owner_confirmed",
+      "adult_content_require_turn_consent",
+      "ADULT_CONTENT_PROVIDER_ID",
+    ]);
+    if (adultOnly.has(settingKey)) return boolSetting("enable_adult_content_tier");
+    return true;
+  }
   if (featureKey === "enable_livingmemory_integration") {
     const livingmemory = state.overview?.livingmemory || {};
     const memoryCompanionActive = Boolean(livingmemory.memory_companion_active);
@@ -21639,7 +21709,7 @@ function featureProviderSelect(key, value) {
   const known = state.availableProviders.some((item) => item.id === current);
   const customValue = current && !known ? current : "";
   const options = [
-    `<option value="">留空自动回退</option>`,
+    `<option value="">${key === "ADULT_CONTENT_PROVIDER_ID" ? "未配置（成人档不可用）" : "留空自动回退"}</option>`,
     ...state.availableProviders.map((item) => {
       const label = `${item.name || item.id}${item.model ? ` · ${item.model}` : ""}${item.is_default ? " · 默认" : ""}`;
       return `<option value="${escapeHtml(item.id)}" ${item.id === current ? "selected" : ""}>${escapeHtml(label)}</option>`;
@@ -21790,6 +21860,10 @@ function featureDependencyLines(key) {
     else if (proactiveChat.installed) dependencies.push(["Proactive Chat", "已检测到插件；开启联动后会优先建立深度运行时桥接"]);
     else dependencies.push(["Proactive Chat", "未检测到；安装后无需修改对方插件，本页联动开关会自动生效"]);
   }
+  if (key === "enable_relationship_content_tiers") {
+    dependencies.push(["关系条件", "长期亲密度阶段 + 当前互动状态"]);
+    dependencies.push(["成人档", "主要用户专属关系 + 成年确认 + 当轮同意 + 指定 Provider"]);
+  }
   if (key !== "enable_group_companion" && key.startsWith("enable_group_")) dependencies.push(["依赖", "群聊总开关"]);
   if (key === "enable_group_conversation_followup") dependencies.push(["依赖", "群聊场景感知"]);
   if (["enable_companion_memory", "enable_expression_learning", "enable_intent_emotion_analysis", "enable_passive_response_review", "enable_proactive_message_review", "enable_smart_silence", "enable_passive_topic_suppression", "enable_relationship_analysis", "enable_relationship_state_machine", "enable_emotion_simulation", "enable_dialogue_episode_memory", "enable_open_loop_tracking", "enable_food_menu_recommendation"].includes(key)) {
@@ -21822,6 +21896,12 @@ function featureDependencyLines(key) {
 }
 
 const featureDetailGuides = {
+  enable_relationship_content_tiers: {
+    summary: "在统一表达决策里选择日常、含蓄暧昧或成人私密尺度；它不新增关系状态，也不改变既有权限。",
+    trigger: "目标私聊进入主模型请求前，根据当轮明确意图、长期关系、当前互动状态和 Provider 身份共同判定。",
+    enabled: "普通暧昧仍受亲密阶段和互动状态约束；成人档只对已确认的主要用户专属私聊开放，缺条件自动降级。",
+    disabled: "所有请求保持日常档；主动消息、群聊、普通用户和记忆插件上下文始终不获得成人内容授权。",
+  },
   enable_auto_user_profile_creation: {
     summary: "首次真实私聊建立最小用户档案，并把默认称呼、语气、角色、亲密度和主动边界集中到一处。",
     trigger: "收到非 Bot 回流的真实私聊事件，且平台在允许列表中、当前身份尚无档案时。",
@@ -23051,6 +23131,12 @@ function bindFeatureDetailActions() {
           if (
             state.selectedFeatureKey === "enable_humanized_states"
             && ["enable_rest_reply_simulation", "enable_busy_reply_gate"].includes(input.dataset.featureParam)
+          ) {
+            syncSettingBackedFeatureParam(input.dataset.featureParam, { rerender: true });
+          }
+          if (
+            state.selectedFeatureKey === "enable_relationship_content_tiers"
+            && input.dataset.featureParam === "enable_adult_content_tier"
           ) {
             syncSettingBackedFeatureParam(input.dataset.featureParam, { rerender: true });
           }

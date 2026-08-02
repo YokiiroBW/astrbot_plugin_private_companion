@@ -14,6 +14,19 @@ from typing import Any, Mapping
 
 
 EXPRESSION_CONTRACT_VERSION = "companion_interaction_expression.v1"
+CONTENT_TIERS = ("normal", "flirt", "adult")
+CONTENT_TIER_LABELS = {"normal": "日常", "flirt": "含蓄暧昧", "adult": "成人私密"}
+_CONTENT_STAGE_INDEX = {
+    "deeply_distant": 0,
+    "strongly_distant": 1,
+    "distant": 2,
+    "acquaintance": 3,
+    "familiar": 4,
+    "close": 5,
+    "intimate": 6,
+    "deeply_bonded": 7,
+    "owner_exclusive": 8,
+}
 
 
 class ExpressionBand(str, Enum):
@@ -66,6 +79,8 @@ class ExpressionDecision:
 
     contract: str
     expression_band: str
+    content_tier: str
+    content_provider_policy: str
     tone: str
     warmth: int
     distance: int
@@ -94,6 +109,7 @@ class ExpressionInput:
     relationship_role: str = "friend"
     relationship_mode: str = ""
     relationship_baseline: Mapping[str, Any] | None = None
+    relationship_stage: str = ""
     normal_interaction_band_cap: str = DEFAULT_NORMAL_INTERACTION_BAND_CAP
     current_interaction: str = ""
     bot_state: Mapping[str, Any] | None = None
@@ -101,6 +117,7 @@ class ExpressionInput:
     message_intent: Mapping[str, Any] | None = None
     proactive_candidate: Mapping[str, Any] | None = None
     safety_constraints: Mapping[str, Any] | None = None
+    content_policy: Mapping[str, Any] | None = None
     administrator_override: str | Mapping[str, Any] | None = None
 
     def to_mapping(self) -> dict[str, Any]:
@@ -109,6 +126,7 @@ class ExpressionInput:
             "relationship_role": self.relationship_role,
             "relationship_mode": self.relationship_mode,
             "relationship_baseline": self.relationship_baseline,
+            "relationship_stage": self.relationship_stage,
             "normal_interaction_band_cap": self.normal_interaction_band_cap,
             "current_interaction": self.current_interaction,
             "bot_state": self.bot_state,
@@ -116,6 +134,7 @@ class ExpressionInput:
             "message_intent": self.message_intent,
             "proactive_candidate": self.proactive_candidate,
             "safety_constraints": self.safety_constraints,
+            "content_policy": self.content_policy,
             "administrator_override": self.administrator_override,
         }
 
@@ -294,6 +313,91 @@ def _input_mapping(value: Any) -> Mapping[str, Any]:
     return _mapping(value)
 
 
+def content_intent_from_text(value: Any) -> dict[str, Any]:
+    """Return a bounded, non-persistent content request classification."""
+
+    text = _bounded_text(value, 500).lower()
+    compact = "".join(text.split())
+    adult_requested = any(
+        token in compact
+        for token in ("nsfw", "成人内容", "成人模式", "露骨", "性爱", "做爱", "色情", "性描写")
+    )
+    flirt_requested = adult_requested or any(
+        token in compact
+        for token in ("暧昧", "调情", "撩我", "亲密一点", "亲密点", "更亲密", "甜一点")
+    )
+    consent = adult_requested and any(
+        token in compact
+        for token in ("我同意", "我允许", "可以继续", "想要", "请继续", "进入成人", "开启成人")
+    )
+    return {
+        "requested_content_tier": "adult" if adult_requested else ("flirt" if flirt_requested else "normal"),
+        "turn_consent": consent,
+    }
+
+
+def _resolve_content_tier(
+    source: Mapping[str, Any],
+    *,
+    band: ExpressionBand,
+    owner_account: bool,
+    owner_exclusive: bool,
+    reasons: list[str],
+) -> tuple[str, str]:
+    policy = _mapping(source.get("content_policy"))
+    intent = _mapping(source.get("message_intent"))
+    requested = _text(intent.get("requested_content_tier") or intent.get("content_tier"))
+    if requested not in CONTENT_TIERS:
+        requested = "normal"
+    if not _flag(policy.get("enabled")) or requested == "normal":
+        return "normal", "current_provider"
+    private_chat = _flag(policy.get("private_chat"))
+    stage = _text(source.get("relationship_stage"))
+    stage_rank = _CONTENT_STAGE_INDEX.get(stage, -1)
+    flirt_allowed = (
+        _flag(policy.get("flirt_enabled"))
+        and private_chat
+        and stage_rank >= _CONTENT_STAGE_INDEX["intimate"]
+        and band not in {ExpressionBand.AVOIDANT, ExpressionBand.HURT}
+    )
+    if requested == "adult":
+        adult_checks = {
+            "adult_disabled": _flag(policy.get("adult_enabled")),
+            "adult_owner_required": owner_account and owner_exclusive,
+            "adult_affectionate_required": band == ExpressionBand.AFFECTIONATE,
+            "adult_private_required": private_chat,
+            "adult_age_confirmation_required": _flag(policy.get("adult_owner_confirmed")),
+            "adult_turn_consent_required": (
+                not _flag(policy.get("require_turn_consent")) or _flag(intent.get("turn_consent"))
+            ),
+            "adult_local_provider_required": (
+                _flag(policy.get("local_provider_configured")) and _flag(policy.get("local_provider_match"))
+            ),
+        }
+        failures = [code for code, passed in adult_checks.items() if not passed]
+        if not failures:
+            reasons.append("adult_content_tier_allowed")
+            return "adult", "configured_local_only"
+        reasons.extend(failures)
+        if flirt_allowed:
+            reasons.append("adult_downgraded_to_flirt")
+            return "flirt", "current_provider"
+        reasons.append("adult_downgraded_to_normal")
+        return "normal", "current_provider"
+    if flirt_allowed:
+        reasons.append("flirt_content_tier_allowed")
+        return "flirt", "current_provider"
+    if not private_chat:
+        reasons.append("flirt_private_required")
+    if stage_rank < _CONTENT_STAGE_INDEX["intimate"]:
+        reasons.append("flirt_intimate_stage_required")
+    if band in {ExpressionBand.AVOIDANT, ExpressionBand.HURT}:
+        reasons.append("flirt_interaction_boundary")
+    if not _flag(policy.get("flirt_enabled")):
+        reasons.append("flirt_disabled")
+    return "normal", "current_provider"
+
+
 def build_expression_decision(input_data: ExpressionInput | Mapping[str, Any] | None = None, **overrides: Any) -> ExpressionDecision:
     """Build one deterministic expression decision from bounded structured inputs.
 
@@ -431,9 +535,18 @@ def build_expression_decision(input_data: ExpressionInput | Mapping[str, Any] | 
     if not followup and "followup" in behaviors:
         behaviors = tuple(item for item in behaviors if item != "followup")
 
+    content_tier, content_provider_policy = _resolve_content_tier(
+        source,
+        band=band,
+        owner_account=owner_account,
+        owner_exclusive=owner_exclusive,
+        reasons=reasons,
+    )
     return ExpressionDecision(
         contract=EXPRESSION_CONTRACT_VERSION,
         expression_band=band.value,
+        content_tier=content_tier,
+        content_provider_policy=content_provider_policy,
         tone=tone,
         warmth=warmth,
         distance=distance,
@@ -513,12 +626,19 @@ def expression_decision_prompt(value: ExpressionDecision | Mapping[str, Any]) ->
         return "当前表达受边界或安全规则限制：保持简短、低压，不主动扩展或追问。"
     followup = "可以自然追问" if bool(decision.get("followup")) else "不要追问"
     initiative = "允许在合适窗口主动联系" if decision.get("initiative") == "allowed" else "本轮只被动回应"
+    content_tier = _text(decision.get("content_tier"))
+    if content_tier == "adult":
+        content_instruction = "内容尺度=成人私密；只承接本轮明确同意的合法成年人私聊，不扩大同意，不转入群聊、主动消息或其他 Provider"
+    elif content_tier == "flirt":
+        content_instruction = "内容尺度=含蓄暧昧；可以亲密和调情，但保持非露骨，不描写成人性行为"
+    else:
+        content_instruction = "内容尺度=日常；不要主动升级为暧昧或成人内容"
     return (
         f"当前互动表达：{EXPRESSION_BAND_LABELS[band.value]}；"
         f"语气={str(decision.get('tone') or 'steady')[:24]}，"
         f"称呼距离={str(decision.get('address_style') or 'neutral')[:24]}，"
         f"回复长度={str(decision.get('response_length') or 'balanced')[:24]}；"
-        f"{followup}；{initiative}。"
+        f"{followup}；{initiative}；{content_instruction}。"
     )
 
 
@@ -533,6 +653,8 @@ def _blocked_decision(reason: str, blocker: str, inherited_reasons: list[str]) -
     return ExpressionDecision(
         contract=EXPRESSION_CONTRACT_VERSION,
         expression_band=ExpressionBand.AVOIDANT.value,
+        content_tier="normal",
+        content_provider_policy="current_provider",
         tone="blocked",
         warmth=0,
         distance=100,
@@ -555,6 +677,8 @@ resolve_expression_decision = build_expression_decision
 
 __all__ = [
     "COMMON_EXPRESSION_BANDS",
+    "CONTENT_TIERS",
+    "CONTENT_TIER_LABELS",
     "EXPRESSION_CONTRACT_VERSION",
     "EXPRESSION_BAND_LABELS",
     "ExpressionBand",
@@ -566,6 +690,7 @@ __all__ = [
     "allowed_expression_bands",
     "build_expression_decision",
     "current_interaction_projection",
+    "content_intent_from_text",
     "normalize_normal_interaction_band_cap",
     "expression_decision_prompt",
     "resolve_expression_decision",

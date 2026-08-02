@@ -148,7 +148,7 @@ from .plugin_identity import (
 from .runtime_compat import probe_runtime_capabilities
 from .relationship_policy import normalize_relationship_stage_policy
 from .relationship_ledger import apply_relationship_event, normalize_relationship_positive_stage_cap_key
-from .companion_interaction_expression import build_expression_decision, expression_decision_prompt
+from .companion_interaction_expression import build_expression_decision, content_intent_from_text, expression_decision_prompt
 from .user_rest_gate import UserRestGateMixin
 from .busy_reply_gate import BusyReplyGateMixin
 from .memory_companion_adapter import MemoryCompanionAdapterMixin
@@ -1458,6 +1458,12 @@ class PrivateCompanionPlugin(
         self.normal_interaction_band_cap = self._cfg_str(c, "normal_interaction_band_cap", "warm")
         if self.normal_interaction_band_cap not in {"relaxed", "lively", "warm"}:
             self.normal_interaction_band_cap = "warm"
+        self.enable_relationship_content_tiers = self._cfg_bool(c, "enable_relationship_content_tiers", False)
+        self.enable_flirt_content_tier = self._cfg_bool(c, "enable_flirt_content_tier", True)
+        self.enable_adult_content_tier = self._cfg_bool(c, "enable_adult_content_tier", False)
+        self.adult_content_owner_confirmed = self._cfg_bool(c, "adult_content_owner_confirmed", False)
+        self.adult_content_require_turn_consent = self._cfg_bool(c, "adult_content_require_turn_consent", True)
+        self.adult_content_provider_id = self._cfg_str(c, "ADULT_CONTENT_PROVIDER_ID", "")
         self.owner_exclusive_label = self._cfg_str(c, "owner_exclusive_label", "专属联结", "专属联结")
         self.owner_exclusive_tone = self._cfg_str(c, "owner_exclusive_tone", "温暖、亲近、稳定", "温暖、亲近、稳定")
         self.owner_exclusive_address_style = self._cfg_str(c, "owner_exclusive_address_style", "优先使用已确认的专属称呼", "优先使用已确认的专属称呼")
@@ -3370,9 +3376,11 @@ class PrivateCompanionPlugin(
             return
         self._note_inbound_activity_for_scope(event)
         self._busy_reply_note_inbound_event(event)
+        raw = self._event_raw_payload(event)
+        if raw.get("post_type") not in {"notice", "request", "meta_event"}:
+            self._record_passive_reply_lifecycle(event, "received", reason_code="inbound_message")
         if not self.enable_recall_enhancement:
             return
-        raw = self._event_raw_payload(event)
         if raw.get("post_type") == "notice":
             notice_type = str(raw.get("notice_type") or "").strip()
             if notice_type not in {"friend_recall", "group_recall"}:
@@ -3723,6 +3731,7 @@ class PrivateCompanionPlugin(
             return
         if not bool(getattr(event, "_has_send_oper", False)):
             return
+        self._record_passive_reply_lifecycle(event, "sent", reason_code="platform_send_confirmed")
         candidate = getattr(event, "_private_companion_outbound_text_candidate", None)
         if isinstance(candidate, dict):
             self._confirm_outbound_text_candidate(candidate)
@@ -8865,6 +8874,114 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             after=reply_text,
             detail=detail_text,
         )
+        self._record_passive_reply_lifecycle(
+            event,
+            "cancelled",
+            reason_code=f"{source_text}:{reason_text}",
+        )
+
+    def _passive_reply_trace_id(self, event: AstrMessageEvent | None) -> str:
+        if event is None:
+            return ""
+        existing = _single_line(getattr(event, "_private_companion_passive_reply_trace_id", ""), 32)
+        if existing:
+            return existing
+        try:
+            source = _single_line(self._event_message_id(event), 160)
+        except Exception:
+            source = ""
+        if not source:
+            source = "|".join(
+                (
+                    _single_line(getattr(event, "unified_msg_origin", ""), 160),
+                    _single_line(getattr(event, "timestamp", ""), 40),
+                    str(id(event)),
+                )
+            )
+        trace_id = hashlib.sha256(source.encode("utf-8", errors="ignore")).hexdigest()[:20]
+        try:
+            setattr(event, "_private_companion_passive_reply_trace_id", trace_id)
+        except Exception:
+            pass
+        return trace_id
+
+    def _record_passive_reply_lifecycle(
+        self,
+        event: AstrMessageEvent | None,
+        stage: str,
+        *,
+        reason_code: str = "",
+    ) -> None:
+        if event is None or bool(getattr(event, "private_companion_proactive_framework", False)):
+            return
+        stage_text = _single_line(stage, 32)
+        allowed_stages = {
+            "received", "gate_decided", "request_started", "generated",
+            "send_attempted", "sent", "failed", "cancelled",
+        }
+        if stage_text not in allowed_stages:
+            return
+        trace_id = self._passive_reply_trace_id(event)
+        if not trace_id:
+            return
+        now = _now_ts()
+        root = self.data.setdefault("passive_reply_lifecycle", {})
+        if not isinstance(root, dict):
+            root = {}
+            self.data["passive_reply_lifecycle"] = root
+        items = root.setdefault("items", [])
+        if not isinstance(items, list):
+            items = []
+            root["items"] = items
+        item = next(
+            (entry for entry in items if isinstance(entry, dict) and entry.get("trace_id") == trace_id),
+            None,
+        )
+        if item is None:
+            item = {"trace_id": trace_id, "created_at": now, "stages": []}
+            items.insert(0, item)
+        stages = item.setdefault("stages", [])
+        if not isinstance(stages, list):
+            stages = []
+            item["stages"] = stages
+        if stages and isinstance(stages[-1], dict) and stages[-1].get("stage") == stage_text:
+            return
+        stages.append(
+            {
+                "stage": stage_text,
+                "ts": now,
+                "reason_code": _single_line(reason_code, 140),
+            }
+        )
+        del stages[:-12]
+        item["last_stage"] = stage_text
+        item["last_ts"] = now
+        item["elapsed_ms"] = max(0, int((now - _safe_float(item.get("created_at"), now)) * 1000))
+        items.sort(
+            key=lambda entry: _safe_float(entry.get("last_ts"), 0) if isinstance(entry, dict) else 0,
+            reverse=True,
+        )
+        del items[60:]
+        root["last_ts"] = now
+        try:
+            self._schedule_data_save()
+        except Exception:
+            pass
+
+    @filter.on_llm_response(priority=-30000)
+    async def record_passive_reply_generated(self, event: AstrMessageEvent, resp, *args, **kwargs):
+        if self is None or not bool(getattr(self, "enabled", False)):
+            return
+        self._record_passive_reply_lifecycle(event, "generated", reason_code="llm_response_received")
+
+    @filter.on_decorating_result(priority=-30000)
+    async def record_passive_reply_send_attempt(self, event: AstrMessageEvent, *args, **kwargs):
+        if self is None or not bool(getattr(self, "enabled", False)):
+            return
+        result = event.get_result()
+        chain = list(getattr(result, "chain", []) or []) if result is not None else []
+        if chain:
+            self._record_passive_reply_lifecycle(event, "send_attempted", reason_code="outbound_chain_ready")
 
     def _schedule_reply_interception_forward(
         self,
@@ -9275,6 +9392,12 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             )
         )
 
+    def _adult_content_provider_matches(self, event: AstrMessageEvent | None, req: ProviderRequest | None) -> bool:
+        configured = _single_line(getattr(self, "adult_content_provider_id", ""), 160).casefold()
+        if not configured:
+            return False
+        return any(part.casefold() == configured for part in self._llm_request_provider_identity_parts(event, req))
+
     def _llm_request_uses_deepseek_openai_compatible_provider(
         self,
         event: AstrMessageEvent | None,
@@ -9477,6 +9600,17 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                     passive_reengagement=True,
                     bot_state={"energy": transient.get("energy"), "mood": transient.get("mood")},
                     schedule={"label": transient.get("schedule") or ""},
+                    message_intent=content_intent_from_text(getattr(event, "message_str", "")),
+                    content_policy={
+                        "enabled": bool(getattr(self, "enable_relationship_content_tiers", False)),
+                        "flirt_enabled": bool(getattr(self, "enable_flirt_content_tier", True)),
+                        "adult_enabled": bool(getattr(self, "enable_adult_content_tier", False)),
+                        "adult_owner_confirmed": bool(getattr(self, "adult_content_owner_confirmed", False)),
+                        "require_turn_consent": bool(getattr(self, "adult_content_require_turn_consent", True)),
+                        "private_chat": self._safe_event_is_private(event),
+                        "local_provider_configured": bool(getattr(self, "adult_content_provider_id", "")),
+                        "local_provider_match": self._adult_content_provider_matches(event, req),
+                    },
                 )
                 expression_projection = expression.to_dict() if hasattr(expression, "to_dict") else dict(expression or {})
             except Exception as exc:
@@ -9492,6 +9626,7 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             expression_projection = fallback.to_dict()
         try:
             setattr(req, "_private_companion_expression_decision", expression_projection)
+            setattr(event, "_private_companion_expression_decision", expression_projection)
         except Exception:
             pass
         instruction = expression_decision_prompt(expression_projection)
@@ -9705,10 +9840,16 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                     reason,
                 )
         rest_allowed, rest_reason = await self._should_reply_during_rest(event, is_private_chat=is_private_chat)
+        self._record_passive_reply_lifecycle(
+            event,
+            "gate_decided",
+            reason_code=("rest_allowed:" if rest_allowed else "rest_blocked:") + _single_line(rest_reason, 100),
+        )
         if not rest_allowed:
             log_bookshelf_secret_skip(f"rest_reply_gate:{_single_line(rest_reason, 60)}")
             self._stop_reply_for_rest_gate(event, rest_reason)
             return
+        self._record_passive_reply_lifecycle(event, "request_started", reason_code="llm_request_enrichment")
         if rest_reason not in {"disabled", "not_sleeping"}:
             try:
                 setattr(event, "private_companion_rest_reply_gate_reason", rest_reason)

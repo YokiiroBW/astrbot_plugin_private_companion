@@ -19916,37 +19916,27 @@ table {
 
 .private-user-table {
   table-layout: fixed;
-  min-width: 980px;
+  min-width: 820px;
 }
 
 .private-user-table th:nth-child(1),
 .private-user-table td:nth-child(1) {
-  width: 19%;
+  width: 24%;
 }
 
 .private-user-table th:nth-child(2),
 .private-user-table td:nth-child(2) {
-  width: 12%;
+  width: 25%;
 }
 
 .private-user-table th:nth-child(3),
 .private-user-table td:nth-child(3) {
-  width: 14%;
+  width: 41%;
 }
 
 .private-user-table th:nth-child(4),
 .private-user-table td:nth-child(4) {
-  width: 34%;
-}
-
-.private-user-table th:nth-child(5),
-.private-user-table td:nth-child(5) {
-  width: 13%;
-}
-
-.private-user-table th:nth-child(6),
-.private-user-table td:nth-child(6) {
-  width: 8%;
+  width: 10%;
   text-align: right;
 }
 
@@ -20105,6 +20095,99 @@ tbody tr.is-selected {
 
 .relationship-phase-summary small {
   color: var(--muted);
+}
+
+.user-owner-table-wrap {
+  margin-bottom: 12px;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line-soft));
+}
+
+.user-profile-scroll {
+  max-height: 570px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.user-profile-scroll .user-platform-group td {
+  position: sticky;
+  top: 41px;
+  z-index: 2;
+}
+
+.user-role-badges {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.user-relationship-compact {
+  display: grid;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.user-relationship-line,
+.user-status-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.user-relationship-line b {
+  color: var(--accent-strong);
+}
+
+.user-relationship-line small,
+.user-status-secondary,
+.user-status-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.user-mini-stage-track {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(8px, 1fr));
+  gap: 3px;
+  height: 5px;
+}
+
+.user-mini-stage-track.interaction {
+  grid-template-columns: repeat(7, minmax(8px, 1fr));
+}
+
+.user-mini-stage-track i {
+  border-radius: 2px;
+  background: var(--line-soft);
+}
+
+.user-mini-stage-track i.is-current {
+  background: var(--accent-strong);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-strong) 30%, transparent);
+}
+
+.user-mini-stage-track.interaction i.is-current {
+  background: var(--success, #2fa36b);
+}
+
+.user-cell.status {
+  line-height: 1.45;
+}
+
+.user-status-primary,
+.user-status-secondary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-status-secondary {
+  margin-top: 5px;
+}
+
+.user-status-meta {
+  margin-top: 7px;
 }
 
 @media (max-width: 720px) {
