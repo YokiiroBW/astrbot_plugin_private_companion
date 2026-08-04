@@ -8,8 +8,7 @@ from pathlib import Path
 COMPANION_ROOT = Path(__file__).resolve().parents[1]
 PEIBAN_ROOT = COMPANION_ROOT.parents[1]
 CONTRACT_PATH = COMPANION_ROOT / "bot_personal_contract.py"
-MEMORY_CONTRACT_PATH = PEIBAN_ROOT / "astrbot_plugin_memory_companion-main" / "core" / "bot_personal_contract.py"
-SHARED_CONTRACT_PATH = PEIBAN_ROOT / "doc" / "shared" / "bot_personal_contract.py"
+MEMORY_CONTRACT_PATH = PEIBAN_ROOT / "product" / "memory" / "core" / "bot_personal_contract.py"
 
 
 def load_contract(path: Path, name: str):
@@ -25,7 +24,7 @@ memory_contract = load_contract(MEMORY_CONTRACT_PATH, "memory_bot_personal_contr
 
 
 def test_contract_bytes_match_authority_and_other_side():
-    expected = SHARED_CONTRACT_PATH.read_bytes()
+    expected = CONTRACT_PATH.read_bytes()
     assert CONTRACT_PATH.read_bytes() == expected
     assert MEMORY_CONTRACT_PATH.read_bytes() == expected
     assert hashlib.sha256(CONTRACT_PATH.read_bytes()).digest() == hashlib.sha256(

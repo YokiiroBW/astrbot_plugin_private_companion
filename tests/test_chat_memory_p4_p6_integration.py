@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 COMPANION_ROOT = Path(__file__).resolve().parents[1]
-MEMORY_ROOT = COMPANION_ROOT.parents[1] / "astrbot_plugin_memory_companion-main"
+MEMORY_ROOT = COMPANION_ROOT.parent / "memory"
 
 
 def _register_package_alias(name: str, root: Path) -> None:

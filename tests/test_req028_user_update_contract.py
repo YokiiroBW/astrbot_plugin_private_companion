@@ -20,6 +20,7 @@ from relationship_ledger import (  # noqa: E402
     record_manual_relationship_change,
     relationship_positive_score_cap,
 )
+from interaction_dynamics import settle_interaction_dynamics  # noqa: E402
 
 
 class _Request:
@@ -77,6 +78,7 @@ def _load_update_user() -> Any:
         "current_interaction_projection": current_interaction_projection,
         "deepcopy": copy.deepcopy,
         "logger": _Logger(),
+        "settle_interaction_dynamics": settle_interaction_dynamics,
         "normalize_relationship_mode": normalize_relationship_mode,
         "is_owner_exclusive": is_owner_exclusive,
         "record_manual_relationship_change": record_manual_relationship_change,
@@ -105,6 +107,7 @@ def _load_interaction_settler() -> Any:
         "current_interaction_projection": current_interaction_projection,
         "deepcopy": copy.deepcopy,
         "logger": _Logger(),
+        "settle_interaction_dynamics": settle_interaction_dynamics,
         "_now_ts": time.time,
         "_safe_float": _safe_float,
         "_safe_int": _safe_int,

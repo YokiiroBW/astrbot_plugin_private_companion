@@ -234,9 +234,6 @@ def relationship_stage_for_score(
         "min": RELATIONSHIP_SCORE_MIN,
         "max": RELATIONSHIP_SCORE_MAX,
         "trend": "unknown",
-        "previous_phase_key": previous_key,
-        "raw_stage_index": raw_stage_index,
-        "hysteresis_applied": hysteresis_applied,
         "authority": "private_companion.relationship_score",
         "read_only": True,
         "schema_version": "chat.relationship_projection.v1",
@@ -262,7 +259,6 @@ def relationship_projection_for_bridge(
         "address_level": phase["address_level"],
         "proactive_care_limit": phase["proactive_care_limit"],
         "soft_behaviors": {field: bool(phase[field]) for field in _BOOL_FIELDS},
-        "hysteresis_applied": bool(projection.get("hysteresis_applied")),
     }
 
 

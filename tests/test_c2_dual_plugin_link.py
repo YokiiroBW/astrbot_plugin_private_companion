@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PEIBAN_ROOT = ROOT.parents[1]
-MEMORY_ROOT = PEIBAN_ROOT / "astrbot_plugin_memory_companion-main"
+MEMORY_ROOT = ROOT.parent / "memory"
 
 
 def _load_memory_package():

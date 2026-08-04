@@ -45,6 +45,10 @@ def project_interaction_dynamics(value: Any, *, now: Any) -> dict[str, Any]:
     elif load >= peak * 0.98 and peak > 0:
         recovery_band = "reinforced"
     remaining = half_life * math.log2(max(1.0, load)) if load > 1.0 else 0.0
+    calculated_expiry = current_ts + remaining if remaining > 0 else 0.0
+    configured_expiry = max(0.0, _finite(raw.get("expires_at")))
+    if configured_expiry and calculated_expiry:
+        calculated_expiry = min(calculated_expiry, configured_expiry)
     return {
         "dynamics_version": DYNAMICS_VERSION,
         "expression_band": band,
@@ -55,7 +59,7 @@ def project_interaction_dynamics(value: Any, *, now: Any) -> dict[str, Any]:
         "half_life": half_life,
         "polarity": polarity,
         "recovery_band": recovery_band,
-        "expires_at": current_ts + remaining if remaining > 0 else 0.0,
+        "expires_at": calculated_expiry,
         "projection_revision": max(1, min(1000000, int(_finite(raw.get("projection_revision"), 1)))),
     }
 

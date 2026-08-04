@@ -4828,6 +4828,9 @@ Local classifier result:
             if dynamics:
                 band = str(dynamics.get("expression_band") or band)
                 expires_at = _safe_float(dynamics.get("expires_at"), expires_at)
+                if dynamics_kind == "hurt":
+                    expires_at = min(expires_at or now + max_hurt_minutes * 60, now + max_hurt_minutes * 60)
+                    dynamics["expires_at"] = expires_at
 
         event_recorder = getattr(self, "_record_interaction_emotion_event", None)
         emotion_event_record = event_recorder(
