@@ -2176,100 +2176,125 @@ class MemoryCompanionAdapterMixin:
                 return
             logger.debug("[PrivateCompanion] MemoryCompanion QQ 空间发布写入失败: %s", _single_line(exc, 120))
 
-    def _memory_companion_apply_emotional_drift(self, *, session_id: str = "") -> None:
-        """Pull pending emotional drift events from the memory plugin and apply to daily_state.
-
-        This now includes cross-window emotional continuity: if the bot recently
-        touched emotional memories in other sessions, a dampened residue is also
-        applied to the current daily_state, creating a sense of emotional carryover.
-        """
+    async def _memory_companion_apply_emotional_drift(self, *, session_id: str = "") -> None:
+        """Durably project pending memory events into Daily State conditions."""
         if not getattr(self, "enable_memory_companion_emotional_drift", True):
             return
         bridge = self._memory_companion_bridge()
         if bridge is None:
             return
-        getter = getattr(bridge, "get_emotional_events", None)
-        if not callable(getter):
+        lister = getattr(bridge, "list_emotion_events", None)
+        acker = getattr(bridge, "ack_emotion_events", None)
+        if not callable(lister) or not callable(acker):
+            return
+        consumer_id = "private_companion.daily_state"
+        cross_window = bool(getattr(self, "enable_memory_companion_cross_window_emotion", True))
+        if not cross_window and not session_id:
             return
         try:
-            events = getter(session_id=session_id, limit=3)
+            delivery = await lister(
+                consumer_id=consumer_id,
+                session_id="" if cross_window else session_id,
+                exclude_session_id="",
+                cursor="",
+                limit=6,
+            )
         except Exception as exc:
-            if self._memory_companion_optional_dependency_failed(exc, where="get_emotional_events"):
+            if self._memory_companion_optional_dependency_failed(exc, where="list_emotion_events"):
                 return
-            logger.debug("[PrivateCompanion] 情绪漂移拉取失败: %s", _single_line(exc, 120))
+            logger.debug("[PrivateCompanion] 情绪余波拉取失败: %s", _single_line(exc, 120))
             return
-        # Cross-window emotional residue: check if there are recent emotional events
-        # from OTHER sessions that should subtly influence the current state
-        cross_window_delta = 0.0
-        cross_window_hints: list[str] = []
-        cross_state_getter = getattr(bridge, "get_recent_emotional_state", None)
-        if callable(cross_state_getter) and getattr(self, "enable_memory_companion_cross_window_emotion", True):
-            try:
-                cross_state = cross_state_getter()
-                if isinstance(cross_state, dict) and cross_state.get("total", 0) > 0:
-                    # Apply a dampened cross-window effect (30% strength)
-                    scar_count = cross_state.get("scar_count", 0)
-                    warm_count = cross_state.get("warm_count", 0)
-                    if scar_count > 0:
-                        cross_window_delta = -min(2.0, scar_count * 0.8)
-                        cross_window_hints.append("低落")
-                    if warm_count > 0:
-                        cross_window_delta += min(1.5, warm_count * 0.5)
-                        cross_window_hints.append("微暖")
-            except Exception as exc:
-                self._memory_companion_optional_dependency_failed(exc, where="get_recent_emotional_state")
-        if not events and not cross_window_hints:
+        events = delivery.get("events", []) if isinstance(delivery, dict) else []
+        if not isinstance(events, list) or not events:
             return
         data = getattr(self, "data", None)
         if not isinstance(data, dict):
             return
-        state = data.get("daily_state")
-        if not isinstance(state, dict):
-            state = {}
-            data["daily_state"] = state
-        try:
-            current_energy = float(state.get("energy") or 0.0)
-        except Exception:
-            current_energy = 0.0
-        total_delta = 0.0
-        mood_hints: list[str] = []
+        conditions = data.setdefault("state_conditions", [])
+        if not isinstance(conditions, list):
+            conditions = []
+            data["state_conditions"] = conditions
+        now = time.time()
+        applied_refs: list[dict[str, Any]] = []
+        applied_keys: set[tuple[str, int]] = set()
         for event in events:
-            delta = float(event.get("energy_delta") or 0.0)
-            total_delta += delta
-            hint = _single_line(event.get("mood_hint"), 40)
-            if hint:
-                mood_hints.append(hint)
-        # Add cross-window residue (already dampened)
-        total_delta += cross_window_delta
-        mood_hints.extend(cross_window_hints)
-        # Safety valve: clamp total drift per cycle
-        total_delta = max(-10.0, min(6.0, total_delta))
-        new_energy = max(0.0, min(100.0, current_energy + total_delta))
-        state["energy"] = round(new_energy, 1)
-        # Apply mood drift with safety valve: only shift if hint is significant
-        if mood_hints:
-            current_mood = _single_line(state.get("mood_bias"), 80)
-            dominant_hint = mood_hints[0]
-            if current_mood and dominant_hint not in current_mood:
-                state["mood_bias"] = _single_line(f"{current_mood}，偏{dominant_hint}", 80)
-            elif not current_mood:
-                state["mood_bias"] = dominant_hint
-        drift_log = state.get("mood_drift_log")
-        if not isinstance(drift_log, list):
-            drift_log = []
-            state["mood_drift_log"] = drift_log
-        drift_log.append({
-            "ts": self._memory_companion_now_iso(),
-            "events": [{"type": e.get("event_type"), "delta": e.get("energy_delta"), "hint": _single_line(e.get("mood_hint"), 40)} for e in events],
-            "cross_window_delta": round(cross_window_delta, 2),
-            "total_delta": round(total_delta, 2),
-        })
-        if len(drift_log) > 20:
-            drift_log[:] = drift_log[-20:]
-        logger.debug(
-            "[PrivateCompanion] 情绪漂移已应用: energy=%.1f->%.1f delta=%.1f cross_delta=%.1f hints=%s",
-            current_energy, new_energy, total_delta, cross_window_delta, mood_hints,
-        )
+            if not isinstance(event, dict):
+                continue
+            condition = self._memory_companion_afterglow_condition(event, now=now)
+            if not condition:
+                continue
+            event_id = condition["source_event_id"]
+            replaced = False
+            for index, existing in enumerate(conditions):
+                if isinstance(existing, dict) and existing.get("kind") == "memory_afterglow" and existing.get("source_event_id") == event_id:
+                    conditions[index] = condition
+                    replaced = True
+                    break
+            if not replaced:
+                conditions.append(condition)
+            ref_key = (event_id, condition["source_revision"])
+            if ref_key not in applied_keys:
+                applied_keys.add(ref_key)
+                applied_refs.append({"event_id": event_id, "revision": condition["source_revision"]})
+        if not applied_refs:
+            return
+        composer = getattr(self, "_compose_state_from_conditions", None)
+        saver = getattr(self, "_save_data_sync", None)
+        if not callable(composer) or not callable(saver):
+            return
+        data["daily_state"] = composer(data.get("daily_weather", {}))
+        saver()
+        try:
+            await acker(applied_refs, consumer_id=consumer_id)
+        except Exception as exc:
+            self._memory_companion_optional_dependency_failed(exc, where="ack_emotion_events")
+            return
+        logger.debug("[PrivateCompanion] 已应用并确认记忆情绪余波: count=%s", len(applied_refs))
+
+    def _memory_companion_afterglow_condition(self, event: dict[str, Any], *, now: float) -> dict[str, Any] | None:
+        event_id = _single_line(event.get("event_id"), 96)
+        if not event_id:
+            return None
+        try:
+            revision = max(1, min(1000000, int(event.get("revision") or 1)))
+            delta = max(-8.0, min(5.0, float(event.get("energy_delta") or 0.0)))
+            intensity = max(0, min(100, round(float(event.get("intensity") or 0.0))))
+        except (TypeError, ValueError):
+            return None
+        event_type = _single_line(event.get("event_type"), 48)
+        mood_by_type = {
+            "scar_touched": "低落",
+            "warm_memory": "微暖",
+            "vulnerable_resonance": "柔软",
+        }
+        mood = mood_by_type.get(event_type, "平稳")
+        source_session = _single_line(event.get("session_id"), 220)
+        half_life = 1800.0
+        return {
+            "id": f"memory-afterglow-{event_id}",
+            "kind": "memory_afterglow",
+            "title": "记忆余波",
+            "label": "记忆被触动后留下的短暂情绪余波",
+            "mood": mood,
+            "energy_delta": round(delta, 2),
+            "intensity": intensity,
+            "start_ts": now,
+            "end_ts": now + 4 * half_life,
+            "duration_hours": 2,
+            "half_life_seconds": half_life,
+            "cause": "memory_recall_resonance",
+            "phase": "afterglow",
+            "source_event_id": event_id,
+            "source_revision": revision,
+            "source_session_id": source_session,
+            "trace_id": _single_line(event.get("trace_id"), 96),
+            "modulation": {
+                "valence": max(-1.0, min(1.0, _safe_float(event.get("valence"), 0.0))),
+                "arousal": max(0.0, min(1.0, _safe_float(event.get("arousal"), 0.0))),
+                "vulnerability": max(0.0, min(1.0, _safe_float(event.get("vulnerability"), 0.0))),
+                "confidence": max(0.0, min(1.0, _safe_float(event.get("confidence"), 0.0))),
+            },
+        }
 
     async def _memory_companion_search_open_loops(self, *, session_id: str = "", limit: int = 3) -> list[dict[str, Any]]:
         """Search for unresolved open-loop / promise memories for proactive companionship."""
