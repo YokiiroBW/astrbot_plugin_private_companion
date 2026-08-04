@@ -6484,9 +6484,10 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
         *,
         priority: int = 50,
         source: str = "",
+        force_dynamic: bool = False,
     ) -> bool:
         position = self._normalize_passive_injection_position(getattr(self, "passive_injection_position", "prompt"))
-        if position == "system_prompt":
+        if position == "system_prompt" and not force_dynamic:
             return False
         content = str(text or "").strip()
         if not content:
@@ -9630,8 +9631,15 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
         except Exception:
             pass
         instruction = expression_decision_prompt(expression_projection)
-        if instruction and hasattr(req, "system_prompt"):
-            req.system_prompt = f"{str(getattr(req, 'system_prompt', '') or '').rstrip()}\n\n[Companion expression]\n{instruction}"
+        if instruction:
+            self._append_turn_prompt_fragment_by_position(
+                req,
+                "<!-- private_companion_expression_decision_v1 -->",
+                f"[Companion expression]\n{instruction}",
+                priority=5,
+                source="expression_decision",
+                force_dynamic=True,
+            )
 
     @filter.on_llm_request(priority=-22000)
     async def prepare_p5_memory_attestation(self, event: AstrMessageEvent, req: ProviderRequest, *args, **kwargs):
