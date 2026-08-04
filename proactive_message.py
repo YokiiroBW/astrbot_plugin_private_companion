@@ -3366,6 +3366,10 @@ class ProactiveMessageMixin:
                 f"档位={_single_line(expression_decision.get('expression_band'), 24) or 'relaxed'}；"
                 f"语气={_single_line(expression_decision.get('tone'), 24) or 'steady'}；"
                 f"距离={_single_line(expression_decision.get('address_style'), 24) or 'neutral'}；"
+                f"节奏={_single_line(expression_decision.get('pacing'), 16) or 'steady'}；"
+                f"回应={_single_line(expression_decision.get('validation_style'), 20) or 'none'}；"
+                f"幽默={_single_line(expression_decision.get('humor_mode'), 16) or 'off'}；"
+                f"话题={_single_line(expression_decision.get('topic_initiative'), 20) or 'reply_only'}；"
                 f"追问={'允许' if expression_decision.get('followup') else '关闭'}；"
                 f"主动额度={_safe_int(expression_decision.get('proactive_budget'), 0, 0)}。"
             )

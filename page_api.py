@@ -202,7 +202,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
             now=time.time(),
         )
         expression_projection = {
-            "contract": "companion_interaction_expression.v1",
+            "contract": "companion_interaction_expression.v2",
             "status": "configured_projection",
             "expression_band": current_interaction.get("expression_band") or "relaxed",
             "tone": "steady",
@@ -219,7 +219,7 @@ class PrivateCompanionPageApi(PrivateCompanionPageApiQzoneMixin, PrivateCompanio
                 raw_projection = raw_expression.to_dict() if hasattr(raw_expression, "to_dict") else dict(raw_expression or {})
                 expression_projection.update(
                     {
-                        "contract": self._single_line(raw_projection.get("contract"), 80) or "companion_interaction_expression.v1",
+                        "contract": self._single_line(raw_projection.get("contract"), 80) or "companion_interaction_expression.v2",
                         "expression_band": self._single_line(raw_projection.get("expression_band"), 24) or "relaxed",
                         "tone": self._single_line(raw_projection.get("tone"), 24) or "steady",
                         "response_length": self._single_line(raw_projection.get("response_length"), 24) or "balanced",

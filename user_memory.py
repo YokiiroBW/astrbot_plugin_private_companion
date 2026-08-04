@@ -4687,7 +4687,7 @@ Local classifier result:
     def _update_relationship_state_from_intent(self, user: dict[str, Any], intent: dict[str, Any]) -> None:
         if not isinstance(intent, dict):
             return
-        # companion_interaction_expression.v1 settles new events directly into
+        # companion_interaction_expression.v2 settles new events directly into
         # the single short-term authority.  relationship_state/mood_score and
         # the old Izard/Plutchik/Gross projections remain read-only legacy data.
         emotion_enabled = bool(getattr(self, "enable_emotion_simulation", True))

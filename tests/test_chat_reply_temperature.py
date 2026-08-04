@@ -68,7 +68,7 @@ class ReplyTemperatureTests(unittest.TestCase):
         self.assertEqual([], legacy_calls)
         self.assertIn("_private_companion_expression_decision", source)
         self.assertNotIn("_private_companion_reply_temperature", source)
-        self.assertIn("private_companion_expression_decision_v1", source)
+        self.assertIn("private_companion_expression_decision_v2", source)
         helper = next(
             node for node in ast.walk(tree)
             if isinstance(node, ast.FunctionDef) and node.name == "_bounded_expression_state_signals"
