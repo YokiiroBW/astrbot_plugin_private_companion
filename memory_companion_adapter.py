@@ -93,6 +93,18 @@ class MemoryCompanionAdapterMixin:
                 return self._memory_companion_coerce_bool(value, True)
         return True
 
+    async def _memory_companion_record_emotion_event(self, event: dict[str, Any]) -> None:
+        bridge = self._memory_companion_bridge()
+        recorder = getattr(bridge, "record_emotion_event", None) if bridge is not None else None
+        if not callable(recorder):
+            return
+        try:
+            await recorder(dict(event or {}))
+        except Exception as exc:
+            if self._memory_companion_optional_dependency_failed(exc, where="record_emotion_event"):
+                return
+            logger.debug("[PrivateCompanion] emotion event mirror failed: %s", _single_line(exc, 120))
+
     def _memory_companion_degraded_status(self, reason: str, **extra: Any) -> dict[str, Any]:
         status = {
             "available": False,
