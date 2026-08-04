@@ -148,7 +148,7 @@ from .plugin_identity import (
 from .runtime_compat import probe_runtime_capabilities
 from .relationship_policy import normalize_relationship_stage_policy
 from .relationship_ledger import apply_relationship_event, normalize_relationship_positive_stage_cap_key
-from .companion_interaction_expression import build_expression_decision, content_intent_from_text, expression_decision_prompt
+from .companion_interaction_expression import build_expression_decision, content_intent_from_text, current_interaction_projection, expression_decision_prompt
 from .user_rest_gate import UserRestGateMixin
 from .busy_reply_gate import BusyReplyGateMixin
 from .memory_companion_adapter import MemoryCompanionAdapterMixin
@@ -12780,10 +12780,23 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                         user["intent_profile"] = intent_profile
                     if self._should_use_llm_emotion_judgement(text, intent_profile):
                         # Model review does not block the current passive reply; it keeps using cached emotion state.
+                        observed_event = self._record_interaction_emotion_event(
+                            user,
+                            intent_profile,
+                            band=str(current_interaction_projection(
+                                user.get("current_interaction"),
+                                relationship_role=self._private_user_role(user, user_id),
+                                relationship_mode=user.get("relationship_mode", "normal"),
+                                now=_now_ts(),
+                            ).get("expression_band") or "relaxed"),
+                            reason_code="target_review_pending",
+                            status="observed",
+                        )
                         user["pending_emotion_judgement"] = {
                             "text": _single_line(text, 240),
                             "created_at": _now_ts(),
                             "local": deepcopy(intent_profile),
+                            "observed_event": observed_event or {},
                         }
                         self._create_lifecycle_background_task(
                             self._refine_inbound_emotion_with_model(user_id, text, deepcopy(intent_profile)),
