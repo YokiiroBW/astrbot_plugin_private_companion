@@ -187,7 +187,13 @@ def normalize_relationship_stage_policy(value: Any) -> list[dict[str, Any]]:
     return normalized
 
 
-def relationship_stage_for_score(value: Any, policy: Any = None) -> dict[str, Any]:
+def relationship_stage_for_score(
+    value: Any,
+    policy: Any = None,
+    *,
+    previous_stage_key: Any = "",
+    hysteresis_margin: int = 20,
+) -> dict[str, Any]:
     try:
         score = int(value)
     except (TypeError, ValueError):
@@ -199,6 +205,22 @@ def relationship_stage_for_score(value: Any, policy: Any = None) -> dict[str, An
         if stage["min"] <= score <= stage["max"]:
             stage_index = index
             break
+    raw_stage_index = stage_index
+    previous_key = str(previous_stage_key or "").strip()
+    previous_index = next((index for index, item in enumerate(stages) if item["key"] == previous_key), -1)
+    margin = max(0, min(200, int(hysteresis_margin or 0)))
+    hysteresis_applied = False
+    if previous_index >= 0 and stage_index != previous_index:
+        if stage_index > previous_index:
+            enter_score = int(stages[previous_index + 1]["min"]) + margin
+            if score < enter_score:
+                stage_index = previous_index
+                hysteresis_applied = True
+        else:
+            exit_score = int(stages[previous_index]["min"]) - margin
+            if score > exit_score:
+                stage_index = previous_index
+                hysteresis_applied = True
     stage = deepcopy(stages[stage_index])
     span = max(0, int(stage["max"]) - int(stage["min"]))
     within = 1.0 if span == 0 else (score - int(stage["min"])) / span
@@ -212,14 +234,22 @@ def relationship_stage_for_score(value: Any, policy: Any = None) -> dict[str, An
         "min": RELATIONSHIP_SCORE_MIN,
         "max": RELATIONSHIP_SCORE_MAX,
         "trend": "unknown",
+        "previous_phase_key": previous_key,
+        "raw_stage_index": raw_stage_index,
+        "hysteresis_applied": hysteresis_applied,
         "authority": "private_companion.relationship_score",
         "read_only": True,
         "schema_version": "chat.relationship_projection.v1",
     }
 
 
-def relationship_projection_for_bridge(value: Any, policy: Any = None) -> dict[str, Any]:
-    projection = relationship_stage_for_score(value, policy)
+def relationship_projection_for_bridge(
+    value: Any,
+    policy: Any = None,
+    *,
+    previous_stage_key: Any = "",
+) -> dict[str, Any]:
+    projection = relationship_stage_for_score(value, policy, previous_stage_key=previous_stage_key)
     phase = projection["phase"]
     return {
         "schema_version": projection["schema_version"],
@@ -232,6 +262,7 @@ def relationship_projection_for_bridge(value: Any, policy: Any = None) -> dict[s
         "address_level": phase["address_level"],
         "proactive_care_limit": phase["proactive_care_limit"],
         "soft_behaviors": {field: bool(phase[field]) for field in _BOOL_FIELDS},
+        "hysteresis_applied": bool(projection.get("hysteresis_applied")),
     }
 
 
