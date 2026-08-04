@@ -114,6 +114,14 @@ from .helpers import (
     _strip_persisted_chat_control_tags,
     _today_key,
 )
+from .relationship_policy import RELATIONSHIP_SCORE_MAX, RELATIONSHIP_SCORE_MIN
+from .relationship_ledger import (
+    apply_natural_relationship_decay,
+    clamp_relationship_positive_stage_cap,
+    normalize_relationship_mode,
+    normalize_relationship_positive_stage_cap_key,
+)
+from .companion_interaction_expression import current_interaction_projection, normalize_normal_interaction_band_cap
 from .config_migration import _ensure_config_parent_dir
 from .storage.store_manager import StoreManager
 from .person_context_contract import empty_person_store, ensure_person_store
@@ -1297,6 +1305,50 @@ class CoreStoreMixin:
             if key not in user:
                 user[key] = deepcopy(default_value)
         self._ensure_private_user_role(user_id, user)
+        user["relationship_mode"] = normalize_relationship_mode(
+            user.get("relationship_mode"),
+            user.get("relationship_role"),
+        )
+        positive_cap_key = normalize_relationship_positive_stage_cap_key(
+            getattr(self, "relationship_positive_stage_cap_key", "deeply_bonded")
+        )
+        interaction_cap = normalize_normal_interaction_band_cap(
+            getattr(self, "normal_interaction_band_cap", "warm")
+        )
+        cap_configuration_changed = (
+            user.get("relationship_positive_stage_cap_key") != positive_cap_key
+            or user.get("normal_interaction_band_cap") != interaction_cap
+        )
+        user["relationship_positive_stage_cap_key"] = positive_cap_key
+        user["normal_interaction_band_cap"] = interaction_cap
+        cap_result = clamp_relationship_positive_stage_cap(user, cap_key=positive_cap_key)
+        raw_interaction = user.get("current_interaction")
+        projected_interaction = current_interaction_projection(
+            raw_interaction,
+            relationship_role=user.get("relationship_role"),
+            relationship_mode=user.get("relationship_mode"),
+            relationship_score=user.get("relationship_score"),
+            normal_interaction_band_cap=interaction_cap,
+            now=_now_ts(),
+        )
+        interaction_changed = projected_interaction != raw_interaction
+        user["current_interaction"] = projected_interaction
+        decay_result = apply_natural_relationship_decay(
+            user,
+            policy=(
+                getattr(self, "relationship_stage_policy", None)
+                if bool(getattr(self, "enable_custom_relationship_stage_policy", False))
+                else None
+            ),
+            grace_days=int(getattr(self, "relationship_decay_grace_days", 3)),
+            early_rate=int(getattr(self, "relationship_decay_early_per_day", 2)),
+            middle_rate=int(getattr(self, "relationship_decay_middle_per_day", 5)),
+            late_rate=int(getattr(self, "relationship_decay_late_per_day", 8)),
+        )
+        if cap_configuration_changed or cap_result.get("changed") or interaction_changed or decay_result.get("changed"):
+            save_scheduler = getattr(self, "_schedule_data_save", None)
+            if callable(save_scheduler):
+                save_scheduler()
         user.setdefault("manual_enabled", False)
         user.setdefault("manual_disabled", False)
         if (
@@ -1312,11 +1364,339 @@ class CoreStoreMixin:
             user["enabled"] = False
         elif not self._is_target_private_user(user_id, user):
             user["enabled"] = False
+        user["private_companion_enabled"] = bool(user.get("enabled"))
         if not user.get("nickname"):
             user["nickname"] = self.default_nickname
         if not user.get("style"):
             user["style"] = self.default_style
         return user
+
+    def _ensure_group_relationship_user_profile(
+        self,
+        *,
+        group_id: str,
+        sender_id: str,
+        qq_nickname: str = "",
+        group_card: str = "",
+        now: float | None = None,
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """Create or refresh the unified relationship profile for a group speaker.
+
+        The profile deliberately grants only group relationship expression.  It
+        does not enable private companionship, proactive delivery, private or
+        cross-group memory, owner authority, or P4 eligibility.
+        """
+        canonical_user_id = self._canonical_private_user_id(str(sender_id or "").strip())
+        clean_group_id = _single_line(group_id, 80)
+        if not canonical_user_id or not clean_group_id or self._is_bot_self_user_id(canonical_user_id):
+            return None, False
+        users = self.data.setdefault("users", {})
+        if not isinstance(users, dict):
+            users = {}
+            self.data["users"] = users
+        existing = users.get(canonical_user_id)
+        created = not isinstance(existing, dict)
+        user = self._get_user(canonical_user_id)
+        ts = float(now if now is not None else _now_ts())
+        display_name = _single_line(qq_nickname, 24) or _single_line(group_card, 24) or canonical_user_id
+
+        if created:
+            user["profile_origin"] = "group_observation"
+            user["group_profile_created_at"] = ts
+            user["auto_profile_created"] = True
+            user["auto_profile_created_at"] = ts
+            user["nickname"] = display_name
+            user["style"] = _single_line(getattr(self, "default_style", "温柔"), 24) or "温柔"
+            user["relationship_score"] = max(
+                RELATIONSHIP_SCORE_MIN,
+                min(RELATIONSHIP_SCORE_MAX, _safe_int(getattr(self, "default_relationship_score", 0), 0)),
+            )
+            clamp_relationship_positive_stage_cap(
+                user,
+                cap_key=getattr(self, "relationship_positive_stage_cap_key", "deeply_bonded"),
+                reason_code="group_profile_default_positive_stage_cap",
+            )
+            user["relationship_mode"] = normalize_relationship_mode(
+                user.get("relationship_mode"),
+                user.get("relationship_role"),
+            )
+            user["current_interaction"] = {
+                "expression_band": str(getattr(self, "default_interaction_band", "relaxed") or "relaxed"),
+                "normal_interaction_band_cap": normalize_normal_interaction_band_cap(
+                    getattr(self, "normal_interaction_band_cap", "warm")
+                ),
+                "source": "group_relationship_default",
+                "reason": "group_observation_profile_created",
+                "updated_at": ts,
+                "expires_at": 0,
+                "manual_override": False,
+            }
+            user["enabled"] = bool(canonical_user_id in set(self._configured_target_ids()))
+            user["auto_enabled"] = False
+            user["manual_enabled"] = False
+            user["manual_disabled"] = False
+            user["proactive_daily_limit"] = 0
+            user["proactive_boundary_note"] = "群聊关系档案默认不主动触达"
+
+        user["private_companion_enabled"] = bool(user.get("enabled"))
+        user["group_relationship_enabled"] = True
+        if created:
+            user["private_memory_enabled"] = False
+            user["cross_group_memory_enabled"] = False
+            user["p4_eligible"] = False
+        else:
+            user.setdefault("private_memory_enabled", bool(user.get("enabled")))
+            user.setdefault("cross_group_memory_enabled", False)
+        user["last_group_observed_at"] = max(_safe_float(user.get("last_group_observed_at"), 0), ts)
+        scopes = user.setdefault("group_observation_scope_ids", [])
+        if not isinstance(scopes, list):
+            scopes = []
+            user["group_observation_scope_ids"] = scopes
+        if clean_group_id not in scopes:
+            scopes.append(clean_group_id)
+            del scopes[:-32]
+        names = user.setdefault("group_observation_names", [])
+        if not isinstance(names, list):
+            names = []
+            user["group_observation_names"] = names
+        if display_name and display_name != canonical_user_id and display_name not in names:
+            names.append(display_name)
+            del names[:-16]
+        sources = user.setdefault("profile_sources", [])
+        if not isinstance(sources, list):
+            sources = []
+            user["profile_sources"] = sources
+        if "group_observation" not in sources:
+            sources.append("group_observation")
+        self._schedule_data_save()
+        return user, created
+
+    def _auto_profile_platform_set(self) -> set[str]:
+        raw = getattr(self, "auto_profile_platforms", None)
+        if isinstance(raw, str):
+            items = re.split(r"[\s,，、;；]+", raw)
+        elif isinstance(raw, (list, tuple, set)):
+            items = list(raw)
+        else:
+            items = []
+        normalized = {
+            self._normalize_platform_kind(item)
+            for item in items
+            if str(item or "").strip()
+        }
+        return normalized or {"onebot", "qq_official", "telegram", "webchat", "generic"}
+
+    def _auto_profile_nickname(self, user_id: str, sender_display_name: str) -> str:
+        strategy = str(getattr(self, "default_nickname_strategy", "platform_display_name") or "").strip()
+        fixed = _single_line(getattr(self, "default_nickname", "你"), 24) or "你"
+        observed = _single_line(sender_display_name, 24)
+        generic = {"用户", "主人", "主要用户", "默认用户", "unknown", "未知"}
+        if strategy == "fixed":
+            return fixed
+        if strategy == "user_id":
+            return _single_line(user_id, 24) or fixed
+        if observed and observed.lower() not in generic:
+            return observed
+        return fixed or _single_line(user_id, 24)
+
+    def _merge_group_observation_into_private_user(
+        self,
+        user_id: str,
+        user: dict[str, Any],
+        *,
+        now: float,
+        use_observed_name: bool = False,
+    ) -> bool:
+        """Merge exact QQ observation metadata without importing group content."""
+        finder = getattr(self, "_worldbook_group_observation_profile_by_identity", None)
+        observed = finder(user_id) if callable(finder) else None
+        if not (
+            isinstance(observed, tuple)
+            and len(observed) == 2
+            and isinstance(observed[1], dict)
+            and bool(observed[1].get("observation_only"))
+        ):
+            return False
+        profile_id, profile = observed
+        changed = False
+        observed_name = _single_line(profile.get("name"), 40)
+        if use_observed_name and observed_name and user.get("nickname") != observed_name:
+            user["nickname"] = observed_name
+            changed = True
+
+        source_names = user.setdefault("group_observation_names", [])
+        if not isinstance(source_names, list):
+            source_names = []
+            user["group_observation_names"] = source_names
+            changed = True
+        if observed_name and observed_name not in source_names:
+            source_names.append(observed_name)
+            del source_names[:-16]
+            changed = True
+
+        source_scopes = profile.get("group_observation_scope_ids")
+        scopes = user.setdefault("group_observation_scope_ids", [])
+        if not isinstance(scopes, list):
+            scopes = []
+            user["group_observation_scope_ids"] = scopes
+            changed = True
+        for raw_scope in source_scopes if isinstance(source_scopes, list) else []:
+            scope = _single_line(raw_scope, 80)
+            if scope and scope not in scopes:
+                scopes.append(scope)
+                changed = True
+        del scopes[:-32]
+
+        source_aliases = profile.get("group_aliases")
+        aliases = user.setdefault("group_observation_aliases", {})
+        if not isinstance(aliases, dict):
+            aliases = {}
+            user["group_observation_aliases"] = aliases
+            changed = True
+        if isinstance(source_aliases, dict):
+            for raw_group_id, raw_names in source_aliases.items():
+                group_id = _single_line(raw_group_id, 80)
+                if not group_id:
+                    continue
+                current = aliases.setdefault(group_id, [])
+                if not isinstance(current, list):
+                    current = []
+                    aliases[group_id] = current
+                    changed = True
+                for raw_name in raw_names if isinstance(raw_names, list) else []:
+                    name = _single_line(raw_name, 40)
+                    if name and name not in current:
+                        current.append(name)
+                        changed = True
+                del current[:-8]
+
+        sources = user.setdefault("profile_sources", [])
+        if not isinstance(sources, list):
+            sources = []
+            user["profile_sources"] = sources
+            changed = True
+        for source in ("private_chat", "group_observation"):
+            if source not in sources:
+                sources.append(source)
+                changed = True
+        marker = str(profile_id or user_id)
+        if profile.get("private_profile_merged") is not True or profile.get("private_user_id") != user_id:
+            profile["private_profile_merged"] = True
+            profile["private_user_id"] = user_id
+            profile["private_profile_merged_at"] = now
+            profile["private_profile_merge_source_id"] = marker
+            changed = True
+        if changed:
+            user["group_observation_merged_at"] = now
+        return changed
+
+    def _ensure_auto_private_user_profile(
+        self,
+        event: Any,
+        *,
+        user_id: str,
+        sender_display_name: str = "",
+        now: float | None = None,
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """Create a minimal private profile without granting implicit authority."""
+        canonical_user_id = self._canonical_private_user_id(str(user_id or "").strip())
+        if not canonical_user_id or self._is_bot_self_user_id(canonical_user_id):
+            return None, False
+        platform_kind = self._platform_kind_for_event(event)
+        if platform_kind not in self._auto_profile_platform_set():
+            return None, False
+        users = self.data.setdefault("users", {})
+        existing = users.get(canonical_user_id) if isinstance(users, dict) else None
+        if isinstance(existing, dict):
+            changed = False
+            observation_merger = getattr(self, "_merge_group_observation_into_private_user", None)
+            if callable(observation_merger) and observation_merger(
+                canonical_user_id,
+                existing,
+                now=float(now if now is not None else _now_ts()),
+            ):
+                changed = True
+            if existing.get("profile_origin") == "group_observation" or bool(existing.get("group_relationship_enabled")):
+                observed_at = float(now if now is not None else _now_ts())
+                sources = existing.setdefault("profile_sources", [])
+                if not isinstance(sources, list):
+                    sources = []
+                    existing["profile_sources"] = sources
+                if "private_chat" not in sources:
+                    sources.append("private_chat")
+                    changed = True
+                if existing.get("private_profile_observed_at") != observed_at:
+                    existing["private_profile_observed_at"] = observed_at
+                    changed = True
+                if existing.get("profile_origin") == "group_observation":
+                    existing["profile_origin"] = "group_observation_private"
+                    changed = True
+                if sender_display_name and not _single_line(existing.get("nickname"), 24):
+                    existing["nickname"] = self._auto_profile_nickname(canonical_user_id, sender_display_name)
+                    changed = True
+                existing["private_companion_enabled"] = bool(existing.get("enabled"))
+                self._note_private_user_umo(canonical_user_id, existing, getattr(event, "unified_msg_origin", ""))
+            if changed:
+                self._schedule_data_save()
+            return existing, False
+        if not bool(getattr(self, "enable_auto_user_profile_creation", True)):
+            return None, False
+
+        user = self._get_user(canonical_user_id)
+        created_at = float(now if now is not None else _now_ts())
+        user["auto_profile_created"] = True
+        user["auto_profile_created_at"] = created_at
+        user["profile_origin"] = "private_auto"
+        user["relationship_role"] = "friend"
+        user["relationship_mode"] = "normal"
+        user["relationship_score"] = max(
+            RELATIONSHIP_SCORE_MIN,
+            min(RELATIONSHIP_SCORE_MAX, _safe_int(getattr(self, "default_relationship_score", 0), 0)),
+        )
+        clamp_relationship_positive_stage_cap(
+            user,
+            cap_key=getattr(self, "relationship_positive_stage_cap_key", "deeply_bonded"),
+            reason_code="auto_profile_default_positive_stage_cap",
+        )
+        user["nickname"] = self._auto_profile_nickname(canonical_user_id, sender_display_name)
+        observation_merger = getattr(self, "_merge_group_observation_into_private_user", None)
+        if callable(observation_merger):
+            observation_merger(
+                canonical_user_id,
+                user,
+                now=created_at,
+                use_observed_name=not bool(_single_line(sender_display_name, 40)),
+            )
+        user["style"] = _single_line(getattr(self, "default_style", "温柔"), 24) or "温柔"
+        user["current_interaction"] = {
+            "expression_band": str(getattr(self, "default_interaction_band", "relaxed") or "relaxed"),
+            "normal_interaction_band_cap": normalize_normal_interaction_band_cap(
+                getattr(self, "normal_interaction_band_cap", "warm")
+            ),
+            "source": "default_profile",
+            "reason": "auto_profile_default",
+            "updated_at": created_at,
+            "expires_at": 0,
+            "manual_override": False,
+        }
+        auto_enabled = bool(getattr(self, "auto_enable_companion_for_new_users", False))
+        user["auto_enabled"] = auto_enabled
+        user["manual_enabled"] = False
+        user["manual_disabled"] = False
+        user["enabled"] = bool(auto_enabled or canonical_user_id in set(self._configured_target_ids()))
+        user["private_companion_enabled"] = bool(user["enabled"])
+        user["group_relationship_enabled"] = bool(user.get("group_relationship_enabled", False))
+        user["private_memory_enabled"] = bool(user["enabled"])
+        user["cross_group_memory_enabled"] = False
+        proactive_enabled = bool(getattr(self, "default_proactive_enabled", False))
+        proactive_limit = _safe_int(getattr(self, "default_proactive_daily_limit", 0), 0, 0, 30)
+        user["proactive_daily_limit"] = proactive_limit if proactive_enabled and auto_enabled else 0
+        user["proactive_boundary_note"] = "" if auto_enabled else "自动建档默认不主动触达"
+        user["last_seen"] = max(_safe_float(user.get("last_seen"), 0), created_at)
+        user["last_activity_at"] = max(_safe_float(user.get("last_activity_at"), 0), created_at)
+        self._note_private_user_umo(canonical_user_id, user, getattr(event, "unified_msg_origin", ""))
+        self._schedule_data_save()
+        return user, True
 
     def _latest_user_activity_ts(self, user: dict[str, Any] | None) -> float:
         if not isinstance(user, dict):
@@ -1350,8 +1730,11 @@ class CoreStoreMixin:
         user_id = self._canonical_private_user_id(str(user_id or "").strip())
         if self._is_bot_self_user_id(user_id):
             return False
-        if isinstance(user, dict) and user.get("manual_enabled"):
-            return True
+        if isinstance(user, dict):
+            if user.get("manual_disabled"):
+                return False
+            if user.get("manual_enabled") or user.get("auto_enabled"):
+                return True
         if not user_id:
             return False
         if user_id in set(self._configured_target_ids()):

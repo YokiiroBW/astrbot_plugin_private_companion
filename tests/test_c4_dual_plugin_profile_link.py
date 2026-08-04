@@ -9,7 +9,7 @@ import types
 
 
 COMPANION_ROOT = Path(__file__).resolve().parents[1]
-MEMORY_ROOT = COMPANION_ROOT.parents[1] / "astrbot_plugin_memory_companion-main"
+MEMORY_ROOT = COMPANION_ROOT.parent / "memory"
 
 
 def _load_modules():

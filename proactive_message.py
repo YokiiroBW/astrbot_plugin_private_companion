@@ -109,6 +109,12 @@ from .dreaming import (
     recent_diary_tags,
     weighted_unique_fragment_sample,
 )
+from .reference_asset_gate import (
+    MAX_INPUT_ASSETS,
+    ReferenceAssetGate,
+    ReferenceAssetPlan,
+    ReferenceAssetTicket,
+)
 from .helpers import (
     _date_key,
     _normalize_outbound_punctuation_flow,
@@ -509,6 +515,18 @@ class ProactiveMessageMixin:
         *,
         now: float,
     ) -> str:
+        # The external Proactive Chat route is only a candidate source.  It
+        # must consume the same boundary and allowance decision as the native
+        # scheduler before it reserves a sending slot.
+        relationship_gate = getattr(self, "_current_relationship_gate_mode", None)
+        emotion_gate = getattr(self, "_current_emotion_gate_mode", None)
+        try:
+            if callable(relationship_gate) and relationship_gate(user, now=now) == "backoff":
+                return "expression_contact_boundary"
+            if callable(emotion_gate) and emotion_gate(user, now=now) == "hurt":
+                return "expression_interaction_hurt"
+        except Exception:
+            return "expression_boundary_check_unavailable"
         rest_gate = getattr(self, "_proactive_rest_block_until", None)
         if callable(rest_gate):
             try:
@@ -541,6 +559,7 @@ class ProactiveMessageMixin:
                 pass
         quiet_checker = getattr(self, "_is_quiet_time", None)
         insomnia_checker = getattr(self, "_can_send_insomnia_night_message", None)
+        quiet = False
         try:
             quiet = bool(quiet_checker()) if callable(quiet_checker) else False
             insomnia_allowed = bool(insomnia_checker(user)) if callable(insomnia_checker) else False
@@ -548,15 +567,41 @@ class ProactiveMessageMixin:
                 return "private_companion_quiet_hours"
         except Exception:
             pass
-        relation = user.get("relationship_state")
-        if isinstance(relation, dict):
-            mode = _single_line(relation.get("mode"), 24)
-            blocked_until = max(
-                _safe_float(relation.get("backoff_until"), 0),
-                _safe_float(relation.get("hurt_until"), 0),
+
+        daily_limit_getter = getattr(self, "_effective_user_daily_limit", None)
+        unlimited_checker = getattr(self, "_proactive_daily_limit_is_unlimited", None)
+        reset_daily = getattr(self, "_reset_daily_counter_if_needed", None)
+        try:
+            if callable(reset_daily):
+                reset_daily(user)
+            if not callable(daily_limit_getter):
+                return "expression_allowance_unavailable"
+            daily_limit = _safe_int(daily_limit_getter(user), 0, 0)
+            unlimited = bool(unlimited_checker(daily_limit)) if callable(unlimited_checker) else False
+            if daily_limit <= 0:
+                return "expression_proactive_budget_zero"
+            if not unlimited and _safe_int(user.get("sent_today"), 0, 0) >= daily_limit:
+                return "expression_proactive_budget_exhausted"
+        except Exception:
+            return "expression_allowance_unavailable"
+
+        expression_builder = getattr(self, "_build_expression_decision_for_user", None)
+        try:
+            if not callable(expression_builder):
+                return "expression_decision_unavailable"
+            decision = expression_builder(
+                user,
+                proactive_candidate={"eligible": True, "dynamic_allowance": daily_limit},
+                schedule={"quiet_hours": quiet},
             )
-            if mode in {"backoff", "hurt", "refusing"} and blocked_until > now:
-                return "relationship_backoff"
+            projection = decision.to_dict() if hasattr(decision, "to_dict") else dict(decision or {})
+            blocker = _single_line(projection.get("blocker"), 40)
+            if blocker:
+                return f"expression_{blocker}"
+            if _safe_int(projection.get("proactive_budget"), 0, 0) <= 0:
+                return "expression_proactive_budget_zero"
+        except Exception:
+            return "expression_decision_unavailable"
         collision_window = max(
             10,
             min(
@@ -925,17 +970,10 @@ class ProactiveMessageMixin:
             "unable to submit request",
             "invalid_request",
             "invalid request error",
-            "functiondeclaration",
-            "function declaration",
-            "schema didn't specify",
-            "tool schema",
-            "tool has no return value",
-            "status disabled",
             "主动消息专用模式下",
             "普通被动回复不可使用 private companion 工具",
             "主动渲染阶段不可使用 private companion 工具",
             "has sent the result directly to the user",
-            "traceback",
             "error code: 400",
             "error code 400",
             "400 bad request",
@@ -963,13 +1001,7 @@ class ProactiveMessageMixin:
             "providerapierror",
             "unabletosubmitrequest",
             "invalid_request",
-            "invalidrequest",
             "invalidrequesterror",
-            "functiondeclaration",
-            "schemadidntspecify",
-            "toolschema",
-            "toolhasnoreturnvalue",
-            "statusdisabled",
             "主动消息专用模式下",
             "普通被动回复不可使用privatecompanion工具",
             "主动渲染阶段不可使用privatecompanion工具",
@@ -987,6 +1019,21 @@ class ProactiveMessageMixin:
             return True
         if any(marker in compact for marker in compact_markers):
             return True
+        provider_error_context = any(
+            token in compact
+            for token in (
+                "providerapierror",
+                "errorcode",
+                "statuscode",
+                "badrequest",
+                "invalidrequest",
+                "requestfailed",
+                "请求失败",
+                "调用失败",
+                "模型调用失败",
+                "工具调用失败",
+            )
+        )
         if "errorcode" in compact and any(
             token in compact
             for token in (
@@ -998,9 +1045,11 @@ class ProactiveMessageMixin:
             )
         ):
             return True
-        if "functiondeclaration" in compact and any(
+        if "functiondeclaration" in compact and provider_error_context and any(
             token in compact for token in ("schema", "properties", "parameters", "tool", "tools", "badrequest", "invalidrequest")
         ):
+            return True
+        if any(token in compact for token in ("schemadidntspecify", "toolschema", "image_url", "invalidparameter")) and provider_error_context:
             return True
         if "aisearch" in cleaned and any(
             marker in cleaned
@@ -1970,10 +2019,29 @@ class ProactiveMessageMixin:
         labeler = getattr(self, "_private_user_role_label", None)
         label = labeler(role) if callable(labeler) else ("主要用户" if role == "owner" else "次要用户")
         profile = self._relationship_profile(user if isinstance(user, dict) else {})
-        level = _single_line(profile.get("level"), 20) or "熟悉"
-        preference = _single_line(profile.get("preference"), 20) or "普通"
+        expression_builder = getattr(self, "_build_expression_decision_for_user", None)
+        expression: dict[str, Any] = {}
+        if callable(expression_builder):
+            try:
+                decision = expression_builder(
+                    user if isinstance(user, dict) else {},
+                    proactive_candidate={"eligible": True, "daily_allowance": 1},
+                )
+                expression = decision.to_dict() if hasattr(decision, "to_dict") else dict(decision or {})
+            except Exception:
+                expression = {}
         note = _single_line(user.get("proactive_boundary_note"), 80) if isinstance(user, dict) else ""
-        parts = [f"当前用户角色：{label}", f"关系熟悉度：{level}", f"互动偏好：{preference}"]
+        parts = [
+            f"当前用户角色：{label}",
+            f"长期关系：{_single_line(profile.get('stage_label'), 20) or '初识'}",
+            f"当前互动表达：{_single_line(profile.get('interaction_label'), 20) or '放松'}",
+        ]
+        if expression:
+            parts.append(
+                f"统一表达决策：档位={_single_line(expression.get('expression_band'), 20) or 'relaxed'}，"
+                f"语气={_single_line(expression.get('tone'), 20) or 'steady'}，"
+                f"追问={'允许' if expression.get('followup') else '关闭'}"
+            )
         if note:
             parts.append(f"用户级备注：{note}")
         return "；".join(parts)
@@ -2536,6 +2604,7 @@ class ProactiveMessageMixin:
         temperature_label = _single_line(temperature.get("label"), 60)
         temperature_score = _safe_float(temperature.get("score"), 0.55)
         motivation = readiness.get("motivation") if isinstance(readiness.get("motivation"), dict) else {}
+        expression_decision = readiness.get("expression_decision") if isinstance(readiness.get("expression_decision"), dict) else {}
 
         lines = ["【这次主动的内在约束】"]
         troubleshooting_hint = self._proactive_troubleshooting_request_hint(user)
@@ -2698,7 +2767,7 @@ class ProactiveMessageMixin:
     ) -> str:
         state = self.data.get("daily_state", {})
         last_user_message = _single_line(user.get("last_user_message"), 80)
-        profile = self._relationship_profile(user)
+        relationship_fact = self._format_proactive_relationship_fact(user)
         tts_prompt = self._get_tts_prompt_text(target)
         req = self._voice_requirement_profile(target)
         state_hint = self._format_state_for_framework_prompt(
@@ -2716,7 +2785,7 @@ class ProactiveMessageMixin:
 - 对方称呼：{name}
 - 主动原因：{reason}
 - 最近一句用户消息：{last_user_message or "（暂无）"}
-- 关系画像：{profile['level']}｜偏好：{profile['preference']}
+- 陪伴表达：{relationship_fact}
 - 当前状态底色：{state_hint or "今天整体比较平稳。"}
 - 当前会话 TTS 规则：{tts_prompt or "（当前没有额外 TTS 提示词,就按人格自己的语音习惯来）"}
 - 当前语音格式重点：{req['summary']}
@@ -2829,8 +2898,6 @@ class ProactiveMessageMixin:
         cleaned = _single_line(text, 500).lower()
         if not cleaned:
             return False
-        if self._looks_like_internal_provider_error_text(text):
-            return True
         normalized = re.sub(r"[^a-z0-9\u4e00-\u9fff_]+", " ", cleaned).strip()
         compact = re.sub(r"[^a-z0-9\u4e00-\u9fff_]+", "", cleaned)
         if self._is_proactive_delivery_receipt_text(text):
@@ -3143,7 +3210,7 @@ class ProactiveMessageMixin:
             return ""
         # Pull cross-session emotional drift before generating proactive message
         try:
-            self._memory_companion_apply_emotional_drift(session_id="")
+            await self._memory_companion_apply_emotional_drift(session_id="")
         except Exception:
             pass
         prompt = await self._build_framework_proactive_prompt(
@@ -3292,6 +3359,19 @@ class ProactiveMessageMixin:
                 target_id=_single_line(user.get("user_id") or user.get("id"), 80) if isinstance(user, dict) else "",
                 context_owner=user if isinstance(user, dict) else None,
                 stage_owner=user if isinstance(user, dict) else None,
+            )
+        if expression_decision:
+            lines.append(
+                "统一表达："
+                f"档位={_single_line(expression_decision.get('expression_band'), 24) or 'relaxed'}；"
+                f"语气={_single_line(expression_decision.get('tone'), 24) or 'steady'}；"
+                f"距离={_single_line(expression_decision.get('address_style'), 24) or 'neutral'}；"
+                f"节奏={_single_line(expression_decision.get('pacing'), 16) or 'steady'}；"
+                f"回应={_single_line(expression_decision.get('validation_style'), 20) or 'none'}；"
+                f"幽默={_single_line(expression_decision.get('humor_mode'), 16) or 'off'}；"
+                f"话题={_single_line(expression_decision.get('topic_initiative'), 20) or 'reply_only'}；"
+                f"追问={'允许' if expression_decision.get('followup') else '关闭'}；"
+                f"主动额度={_safe_int(expression_decision.get('proactive_budget'), 0, 0)}。"
             )
             if expression_voice:
                 reply_style = f"{reply_style}\n\n{expression_voice}".strip()
@@ -6643,7 +6723,7 @@ Output:
         persona = self._get_default_persona_prompt()
         state = self.data.get("daily_state", {})
         last_user_message = _single_line(user.get("last_user_message"), 80)
-        profile = self._relationship_profile(user)
+        relationship_fact = self._format_proactive_relationship_fact(user)
         tts_prompt = self._get_tts_prompt_text(target)
         prompt = f"""
 你正在替角色写一条马上要发出去的语音。这条语音是真的会被 TTS 念出来,不是文字陪聊。
@@ -6653,7 +6733,7 @@ Output:
 
 【对象】
 称呼：{name}
-关系：{profile['level']}｜偏好：{profile['preference']}
+陪伴表达：{relationship_fact}
 最近一句：{last_user_message or '（暂无）'}
 
 【主动原因】
@@ -9950,6 +10030,33 @@ Output:
             )
             reference_image_path = _path_text(reference_candidate.get("path"), 1000)
 
+        structured_reference_gate, structured_reference_plan, structured_reference_status = (
+            self._q5_prepare_structured_reference_plan(
+                generation_id=trace_id,
+                workflow_kind=workflow_kind,
+                prompt_text=original_prompt_text or base_prompt,
+                reference_candidate=reference_candidate,
+            )
+        )
+        if structured_reference_plan and structured_reference_plan.primary_asset:
+            primary = structured_reference_plan.primary_asset
+            reference_image_path = str(primary.path)
+            reference_candidate = self._normalize_photo_reference_candidate_metadata(
+                {
+                    "id": primary.asset_id,
+                    "path": str(primary.path),
+                    "source": "q5_managed_asset",
+                    "kind": "managed_asset",
+                    "note": "管理员登记并校验的受管身份参考素材",
+                    "reference_roles": [item.role for item in structured_reference_plan.assets],
+                    "outfit_lock_default": any(
+                        item.role == "outfit" and item.outfit_lock_default
+                        for item in structured_reference_plan.assets
+                    ),
+                    "metadata_source": "q5_reference_asset_gate",
+                }
+            )
+
         wardrobe = self._resolve_photo_wardrobe_decision(
             workflow_kind=workflow_kind,
             prompt_text=original_prompt_text or base_prompt,
@@ -10043,6 +10150,13 @@ Output:
             preset_section=preset_section,
             continuity_section=continuity_section,
         )
+        if structured_reference_plan and structured_reference_plan.prompt_constraint:
+            prompt_sections["managed_reference_constraints"] = structured_reference_plan.prompt_constraint
+            prompt_text = self._photo_prompt_clip(
+                f"{prompt_text}\n\n{structured_reference_plan.prompt_constraint}",
+                3600,
+                preserve_tail=True,
+            )
         conflicts = self._detect_photo_prompt_conflicts(prompt_text, wardrobe)
         if conflicts:
             prompt_text = self._append_photo_prompt_conflict_resolution(prompt_text, wardrobe, conflicts)
@@ -10084,6 +10198,7 @@ Output:
         logger.info(
             "[PrivateCompanion] 生图开始: trace=%s session=%s kind=%s presets=%s prompt_chars=%s prompt_hash=%s prompt_debug=%s "
             "reference=%s reference_exists=%s reference_id=%s reference_kind=%s reference_roles=%s "
+            "q5_reference_assets=%s q5_reference_status=%s "
             "wardrobe_mode=%s wardrobe_category=%s outfit_locked=%s daily_outfit_removed=%s continuity_reference=%s "
             "image_size=%s prompt_preview_chars=%s prompt_preview=%s %s",
             trace_id,
@@ -10098,6 +10213,8 @@ Output:
             _single_line(reference_candidate.get("id"), 60) or "-",
             _single_line(reference_candidate.get("kind"), 40) or "-",
             ",".join(reference_candidate.get("reference_roles") or []) or "-",
+            ",".join(item.asset_id for item in structured_reference_plan.assets) if structured_reference_plan else "-",
+            structured_reference_status,
             wardrobe.mode or "none",
             wardrobe.category or "none",
             wardrobe.lock_outfit,
@@ -10177,6 +10294,30 @@ Output:
             )
             return backend, image_path, note
 
+        def single_image_reference_for_backend(backend_name: str) -> str:
+            if structured_reference_plan is None:
+                return reference_image_path
+            paths, status = self._q5_single_image_ticket_paths(
+                structured_reference_gate,
+                structured_reference_plan,
+                generation_id=trace_id,
+                backend=backend_name,
+            )
+            if paths:
+                return paths[0]
+            logger.warning(
+                "[PrivateCompanion] Q5 单图参考素材未获授权: trace=%s backend=%s status=%s",
+                trace_id,
+                _single_line(backend_name, 30),
+                status,
+            )
+            return ""
+
+        def comfyui_reference_ticket() -> ReferenceAssetTicket | None:
+            if structured_reference_gate is None or structured_reference_plan is None:
+                return None
+            return structured_reference_gate.issue(structured_reference_plan, backend="comfyui")
+
         if reference_image_path and not reference_exists:
             return finish("参考图", "", f"参考图路径不可用或文件不存在：{_single_line(reference_image_path, 160)}")
 
@@ -10194,6 +10335,10 @@ Output:
                 prompt_text,
                 session_key=session_key,
                 reference_image_path=reference_image_path,
+                reference_asset_gate=structured_reference_gate,
+                reference_asset_ticket=comfyui_reference_ticket(),
+                generation_id=trace_id,
+                structured_reference_count=len(structured_reference_plan.assets) if structured_reference_plan else 0,
             )
             return finish(
                 "ComfyUI",
@@ -10204,7 +10349,7 @@ Output:
         if preferred == "sdgen":
             if not self._sdgen_photo_available():
                 return finish("SDGen", "", "SDGen 插件不可用或未配置")
-            if reference_image_path:
+            if reference_image_path and structured_reference_plan is None:
                 return finish("SDGen", "", "SDGen 后端不支持参考图输入，请改用在线参考图接口或 ComfyUI images=1 自拍工作流")
             busy_state = self._local_photo_generation_busy_state(force_refresh=True)
             if busy_state:
@@ -10221,7 +10366,7 @@ Output:
                 prompt_text,
                 session_key=session_key,
                 workflow_kind=workflow_kind,
-                reference_image_path=reference_image_path,
+                reference_image_path="" if structured_reference_plan else reference_image_path,
                 image_size=image_size,
             )
             if image_path:
@@ -10241,7 +10386,7 @@ Output:
             image_path, note = await self._run_external_photo_generation(
                 prompt_text,
                 session_key=session_key,
-                reference_image_path=reference_image_path,
+                reference_image_path=single_image_reference_for_backend("external"),
                 image_size=image_size,
             )
             if image_path:
@@ -10262,7 +10407,7 @@ Output:
             image_path, note = await self._run_external_photo_generation(
                 prompt_text,
                 session_key=session_key,
-                reference_image_path=reference_image_path,
+                reference_image_path=single_image_reference_for_backend("external"),
                 image_size=image_size,
             )
             if image_path:
@@ -10290,6 +10435,10 @@ Output:
                         prompt_text,
                         session_key=session_key,
                         reference_image_path=reference_image_path,
+                        reference_asset_gate=structured_reference_gate,
+                        reference_asset_ticket=comfyui_reference_ticket(),
+                        generation_id=trace_id,
+                        structured_reference_count=len(structured_reference_plan.assets) if structured_reference_plan else 0,
                     )
                     if image_path:
                         return finish(
@@ -10306,7 +10455,7 @@ Output:
         else:
             comfyui_note = "ComfyUI 后端不可用或未配置"
             logger.info("[PrivateCompanion] 生图后端跳过: trace=%s backend=comfyui note=%s", trace_id, comfyui_note)
-        if reference_image_path:
+        if reference_image_path and structured_reference_plan is None:
             sdgen_note = "本次需要参考图，已跳过不支持参考图输入的 SDGen 纯文生图"
             logger.info("[PrivateCompanion] 生图后端跳过: trace=%s backend=sdgen note=%s", trace_id, sdgen_note)
         elif self._sdgen_photo_available():
@@ -10567,6 +10716,80 @@ Output:
                 return "其他", custom
             return "其他", "保持统一审美风格,自然生活感,避免默认写实照片风格"
         return "真实", "真实摄影风格,像手机随手拍到的生活照片,光线自然,细节可信"
+
+    def _q5_structured_reference_assets_enabled(self) -> bool:
+        return bool(getattr(self, "enable_p5_structured_reference_assets", False))
+
+    def _q5_structured_reference_generation_mode(
+        self,
+        workflow_kind: str,
+        prompt_text: str,
+        reference_candidate: dict[str, Any],
+    ) -> str:
+        kind = _single_line(workflow_kind, 40).lower()
+        if kind in {"edit", "改图", "修图", "重绘"}:
+            return "edit"
+        if reference_candidate.get("kind") == "recent_sent_photo" or re.search(
+            r"续拍|继续拍|接着拍|再来一张|换个姿势|换个表情|same scene|continue the photo",
+            str(prompt_text or ""),
+            flags=re.I,
+        ):
+            return "continuation"
+        return "new_topic"
+
+    def _q5_prepare_structured_reference_plan(
+        self,
+        *,
+        generation_id: str,
+        workflow_kind: str,
+        prompt_text: str,
+        reference_candidate: dict[str, Any],
+    ) -> tuple[ReferenceAssetGate | None, ReferenceAssetPlan | None, str]:
+        if not self._q5_structured_reference_assets_enabled():
+            return None, None, "disabled"
+        # A user-provided or quoted edit image remains a legacy single-image flow.
+        # It is never promoted into this managed multi-image sink.
+        if _single_line(reference_candidate.get("kind"), 40).lower() in {"source", "explicit"}:
+            return None, None, "legacy_explicit_reference"
+        gate = ReferenceAssetGate(self.data_dir)
+        mode = self._q5_structured_reference_generation_mode(
+            workflow_kind,
+            prompt_text,
+            reference_candidate,
+        )
+        plan, status = gate.plan(
+            getattr(self, "photo_structured_reference_assets", []),
+            generation_id=generation_id,
+            mode=mode,
+        )
+        if not plan:
+            logger.info(
+                "[PrivateCompanion] Q5 受管参考素材未进入图片输入汇: trace=%s status=%s",
+                _single_line(generation_id, 80),
+                status,
+            )
+            return gate, None, status
+        return gate, plan, "ok"
+
+    @staticmethod
+    def _q5_single_image_ticket_paths(
+        gate: ReferenceAssetGate | None,
+        plan: ReferenceAssetPlan | None,
+        *,
+        generation_id: str,
+        backend: str,
+    ) -> tuple[list[str], str]:
+        if gate is None or plan is None:
+            return [], "not_structured"
+        ticket = gate.issue(plan, backend=backend)
+        if ticket is None:
+            return [], "ticket_issue_failed"
+        return gate.consume(
+            ticket,
+            generation_id=generation_id,
+            backend=backend,
+            capacity=1,
+        )
 
     def _photo_persona_reference_image_path(self) -> str:
         raw = _path_text(getattr(self, "photo_persona_reference_image_path", ""), 1000)
@@ -11321,6 +11544,10 @@ Output:
         session_key: str,
         reference_image_path: str = "",
         image_size: str = "",
+        reference_asset_gate: ReferenceAssetGate | None = None,
+        reference_asset_ticket: ReferenceAssetTicket | None = None,
+        generation_id: str = "",
+        structured_reference_count: int = 0,
     ) -> tuple[str, str]:
         module = self._get_comfyui_module()
         if module is None:
@@ -11333,12 +11560,42 @@ Output:
             workflow_dir = module._get_workflow_dir()
             reference_image_path = _path_text(reference_image_path, 1000)
             use_reference_image = bool(reference_image_path and os.path.isfile(reference_image_path))
+            use_structured_assets = bool(
+                reference_asset_gate is not None
+                and reference_asset_ticket is not None
+                and generation_id
+                and structured_reference_count > 0
+            )
             if reference_image_path and not use_reference_image:
                 return "", "ComfyUI 提交前参考图已不可用，已停止纯文工作流回退"
             workflow_file = ""
             text_count = 1
             image_count = 0
-            if use_reference_image:
+            if use_structured_assets:
+                for requested_count in range(min(MAX_INPUT_ASSETS, structured_reference_count), 0, -1):
+                    workflow_file = module.find_workflow_file(
+                        workflow_name,
+                        1,
+                        requested_count,
+                        0,
+                        workflow_dir,
+                    )
+                    image_count = requested_count if workflow_file else 0
+                    if not workflow_file:
+                        workflow_file, text_count, image_count = self._find_photo_workflow_with_text_count(
+                            module,
+                            workflow_dir,
+                            workflow_name,
+                            image_count=requested_count,
+                        )
+                    if workflow_file:
+                        break
+                if not workflow_file:
+                    return "", (
+                        f"Q5 受管参考素材已就绪，但 ComfyUI 工作流 {workflow_name} 不接收图片输入；"
+                        "请配置 images=N（N>=1）的工作流，避免降级为未使用受管素材的纯文生图"
+                    )
+            elif use_reference_image:
                 workflow_file = module.find_workflow_file(
                     workflow_name,
                     1,
@@ -11395,9 +11652,20 @@ Output:
             )
             workflow = module.ComfyUIWorkflow(server_ip, client_id)
             workflow.load_workflow_api(workflow_file)
-            input_images = [reference_image_path] if image_count > 0 and use_reference_image else []
+            input_images: list[str] = []
             reference_note = ""
-            if input_images:
+            if use_structured_assets:
+                input_images, ticket_status = reference_asset_gate.consume(
+                    reference_asset_ticket,
+                    generation_id=generation_id,
+                    backend="comfyui",
+                    capacity=image_count,
+                )
+                if ticket_status != "ok" or not input_images:
+                    return "", f"Q5 受管参考素材票据无效：{ticket_status}"
+                reference_note = f"；已使用 {len(input_images)} 张受管参考素材"
+            elif image_count > 0 and use_reference_image:
+                input_images = [reference_image_path]
                 reference_note = "；已使用本地人设参考图"
             elif use_reference_image:
                 return "", (
@@ -14685,6 +14953,49 @@ Output:
                 return False
             return self._onebot_forward_action_result_ok(result)
         return False
+
+    @staticmethod
+    def _looks_like_python_traceback_text(text: Any) -> bool:
+        """Only treat a complete Python stack trace as an outbound error leak.
+
+        Technical conversations commonly mention ``traceback`` or explain a
+        schema.  Those words alone are not an error.  A real Python traceback
+        has the header, at least one frame, and a terminating exception line.
+        """
+        raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not raw:
+            return False
+        has_header = bool(re.search(r"(?im)^\s*traceback \(most recent call last\):\s*$", raw))
+        has_frame = bool(re.search(r"(?im)^\s*file \"[^\n\"]+\", line \d+(?:, in .+)?\s*$", raw))
+        has_exception = bool(
+            re.search(
+                r"(?im)^\s*(?:[a-z_][\w.]*(?:error|exception|warning)|assertionerror|keyboardinterrupt|systemexit)(?::|$)",
+                raw,
+            )
+        )
+        return has_header and has_frame and has_exception
+
+    def _framework_error_leak_kind(self, text: Any) -> str:
+        """Return a safe classifier code for a real framework leak, if any."""
+        if self._looks_like_python_traceback_text(text):
+            return "python_traceback"
+        if self._looks_like_internal_provider_error_text(text):
+            return "provider_error"
+        cleaned = _single_line(text, 1000).lower()
+        if any(
+            marker in cleaned
+            for marker in (
+                "error occurred while processing agent request",
+                "sqlite3.operationalerror",
+                "database is locked",
+                "sqlalche.me/e/20/e3q8",
+                "model do not support image input",
+            )
+        ):
+            return "framework_error"
+        if self._framework_agent_meta_summary_leak(str(text or "")):
+            return "tool_loop"
+        return ""
 
     async def _send_segmented_forward_message(
         self,

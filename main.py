@@ -136,11 +136,9 @@ from .person_context_contract import (
 from .unified_person_registry import UnifiedPersonRegistry
 from .context_orchestration import build_context, project_context
 from .p4_shadow import build_p4_shadow
-from .p4_affinity_confinement import apply_legacy_relationship_delta
 from .p4_live_runtime import decide_live_request
 from .p4_runtime_gate import SAFE_CONFINEMENT_REPLY
 from .p6_readonly_projection import build_p6_readonly_status
-from .reply_temperature import compose_reply_temperature
 from .plugin_identity import (
     PLUGIN_ID,
     PLUGIN_VERSION,
@@ -148,11 +146,15 @@ from .plugin_identity import (
     plugin_identity_snapshot,
 )
 from .runtime_compat import probe_runtime_capabilities
+from .relationship_policy import normalize_relationship_stage_policy
+from .relationship_ledger import apply_relationship_event, normalize_relationship_positive_stage_cap_key
+from .companion_interaction_expression import build_expression_decision, content_intent_from_text, current_interaction_projection, expression_decision_prompt
 from .user_rest_gate import UserRestGateMixin
 from .busy_reply_gate import BusyReplyGateMixin
 from .memory_companion_adapter import MemoryCompanionAdapterMixin
 from .p5_attestation import P5AttestationError, P5AttestationRegistry, REASON_CODES as P5_ATTESTATION_REASON_CODES
 from .p5_source_observer import evaluate_source
+from .tool_history_sanitizer import sanitize_openai_tool_history
 from .forward_message import ForwardMessageMixin
 from .private_image import PrivateImageMixin
 from .prompt_surface import PromptSurface
@@ -166,6 +168,7 @@ from .creative import CreativeMixin
 from .proactive import ProactiveMixin
 from .group_wakeup import GroupWakeupMixin
 from .group_observation import GroupObservationMixin
+from .group_cycle_boundary import build_group_cycle_boundary
 try:
     from .group_member_safety import GroupMemberSafetyMixin
 except ModuleNotFoundError as exc:
@@ -1424,6 +1427,55 @@ class PrivateCompanionPlugin(
             self.worldview_adaptation_mode = "auto"
         self.worldview_adaptation_prompt = self._cfg_str(c, "worldview_adaptation_prompt", "")
         self.default_nickname = self._cfg_str(c, "default_nickname", "你", "你")
+        self.enable_auto_user_profile_creation = self._cfg_bool(c, "enable_auto_user_profile_creation", True)
+        self.auto_enable_companion_for_new_users = self._cfg_bool(c, "auto_enable_companion_for_new_users", False)
+        self.auto_profile_platforms = self._cfg_raw(
+            c,
+            "auto_profile_platforms",
+            ["onebot", "qq_official", "telegram", "webchat", "generic"],
+        )
+        self.default_nickname_strategy = self._cfg_str(c, "default_nickname_strategy", "platform_display_name")
+        if self.default_nickname_strategy not in {"platform_display_name", "fixed", "user_id"}:
+            self.default_nickname_strategy = "platform_display_name"
+        self.default_relationship_role = "friend"
+        self.default_relationship_score = self._cfg_int(c, "default_relationship_score", 0, -1200, 1200)
+        self.default_interaction_band = self._cfg_str(c, "default_interaction_band", "relaxed")
+        if self.default_interaction_band not in {"avoidant", "hurt", "relaxed", "lively", "warm"}:
+            self.default_interaction_band = "relaxed"
+        self.default_proactive_enabled = self._cfg_bool(c, "default_proactive_enabled", False)
+        self.default_proactive_daily_limit = self._cfg_int(c, "default_proactive_daily_limit", 0, 0, 30)
+        self.enable_custom_relationship_stage_policy = self._cfg_bool(
+            c,
+            "enable_custom_relationship_stage_policy",
+            False,
+        )
+        self.relationship_stage_policy = normalize_relationship_stage_policy(
+            self._cfg_raw(c, "relationship_stage_policy", [])
+        )
+        self.relationship_positive_stage_cap_key = normalize_relationship_positive_stage_cap_key(
+            self._cfg_raw(c, "relationship_positive_stage_cap_key", "deeply_bonded")
+        )
+        self.normal_interaction_band_cap = self._cfg_str(c, "normal_interaction_band_cap", "warm")
+        if self.normal_interaction_band_cap not in {"relaxed", "lively", "warm"}:
+            self.normal_interaction_band_cap = "warm"
+        self.enable_relationship_content_tiers = self._cfg_bool(c, "enable_relationship_content_tiers", False)
+        self.enable_flirt_content_tier = self._cfg_bool(c, "enable_flirt_content_tier", True)
+        self.enable_adult_content_tier = self._cfg_bool(c, "enable_adult_content_tier", False)
+        self.adult_content_owner_confirmed = self._cfg_bool(c, "adult_content_owner_confirmed", False)
+        self.adult_content_require_turn_consent = self._cfg_bool(c, "adult_content_require_turn_consent", True)
+        self.adult_content_provider_id = self._cfg_str(c, "ADULT_CONTENT_PROVIDER_ID", "")
+        self.owner_exclusive_label = self._cfg_str(c, "owner_exclusive_label", "专属联结", "专属联结")
+        self.owner_exclusive_tone = self._cfg_str(c, "owner_exclusive_tone", "温暖、亲近、稳定", "温暖、亲近、稳定")
+        self.owner_exclusive_address_style = self._cfg_str(c, "owner_exclusive_address_style", "优先使用已确认的专属称呼", "优先使用已确认的专属称呼")
+        self.owner_exclusive_proactive_limit = self._cfg_int(c, "owner_exclusive_proactive_limit", 6, 0, 30)
+        self.relationship_event_window_minutes = self._cfg_int(c, "relationship_event_window_minutes", 30, 1, 1440)
+        self.relationship_positive_event_cap = self._cfg_int(c, "relationship_positive_event_cap", 4, 1, 30)
+        self.relationship_negative_event_cap = self._cfg_int(c, "relationship_negative_event_cap", 12, 1, 60)
+        self.relationship_positive_daily_cap = self._cfg_int(c, "relationship_positive_daily_cap", 12, 0, 120)
+        self.relationship_decay_grace_days = self._cfg_int(c, "relationship_decay_grace_days", 3, 0, 30)
+        self.relationship_decay_early_per_day = self._cfg_int(c, "relationship_decay_early_per_day", 2, 0, 30)
+        self.relationship_decay_middle_per_day = self._cfg_int(c, "relationship_decay_middle_per_day", 5, 0, 30)
+        self.relationship_decay_late_per_day = self._cfg_int(c, "relationship_decay_late_per_day", 8, 0, 30)
         self.require_private_opt_in = self._cfg_bool(c, "require_private_opt_in", True)
         self.target_user_ids = self._cfg_raw(c, "target_user_ids", [])
         self.private_user_aliases = self._parse_private_user_aliases(self._cfg_raw(c, "private_user_aliases", ""))
@@ -1500,6 +1552,7 @@ class PrivateCompanionPlugin(
         self.enable_health_state = self._cfg_bool(c, "enable_health_state", True)
         self.enable_hunger_state = self._cfg_bool(c, "enable_hunger_state", True)
         self.enable_cycle_state = self._cfg_bool(c, "enable_cycle_state", True)
+        self.enable_group_cycle_awareness = self._cfg_bool(c, "enable_group_cycle_awareness", False)
         self.humanized_state_intensity = self._cfg_int(c, "humanized_state_intensity", 50, 0, 100)
         self.enable_advanced_cycle_strategy = self._cfg_bool(c, "enable_advanced_cycle_strategy", False)
         self.advanced_cycle_link_intensity = self._cfg_bool(c, "advanced_cycle_link_intensity", False)
@@ -1736,6 +1789,28 @@ class PrivateCompanionPlugin(
             self.photo_reference_library = [
                 line.strip() for line in str(raw_reference_library or "").splitlines() if line.strip()
             ][:24]
+        self.enable_p5_structured_reference_assets = self._cfg_bool(
+            c,
+            "enable_p5_structured_reference_assets",
+            False,
+        )
+        raw_structured_assets = self._cfg_raw(c, "photo_structured_reference_assets", [])
+        self.photo_structured_reference_assets = (
+            [dict(item) for item in raw_structured_assets if isinstance(item, dict)][:16]
+            if isinstance(raw_structured_assets, list)
+            else []
+        )
+        self.enable_owned_reaction_asset_workbench = self._cfg_bool(
+            c,
+            "enable_owned_reaction_asset_workbench",
+            False,
+        )
+        raw_owned_reaction_assets = self._cfg_raw(c, "owned_reaction_assets", [])
+        self.owned_reaction_assets = (
+            [dict(item) for item in raw_owned_reaction_assets if isinstance(item, dict)][:96]
+            if isinstance(raw_owned_reaction_assets, list)
+            else []
+        )
         self.comfyui_photo_wait_seconds = self._cfg_int(c, "comfyui_photo_wait_seconds", 90, 5, 600)
         self.photo_generation_backend = self._cfg_str(c, "photo_generation_backend", "auto", "auto").strip().lower()
         if self.photo_generation_backend not in {"auto", "comfyui", "sdgen", "external", "tool_call"}:
@@ -1966,7 +2041,9 @@ class PrivateCompanionPlugin(
         self.proactive_review_low_score_threshold = self._cfg_unit_interval(c, "proactive_review_low_score_threshold", 0.34, 0.0)
         self.proactive_review_pressure_threshold = self._cfg_unit_interval(c, "proactive_review_pressure_threshold", 0.55, 0.0)
         self.enable_passive_topic_suppression = self._cfg_bool(c, "enable_passive_topic_suppression", True)
-        self.enable_relationship_analysis = self._cfg_bool(c, "enable_relationship_analysis", True)
+        # Compatibility flag only: the old model-generated three-band
+        # relationship analysis is retired by the unified expression system.
+        self.enable_relationship_analysis = False
         self.enable_relationship_state_machine = self._cfg_bool(c, "enable_relationship_state_machine", True)
         self.enable_emotion_simulation = self._cfg_bool(c, "enable_emotion_simulation", True)
         self.enable_llm_emotion_judgement = self._cfg_bool(c, "enable_llm_emotion_judgement", False)
@@ -2514,12 +2591,19 @@ class PrivateCompanionPlugin(
         return self.unified_person_registry.read_p4_live_state(person_id)
 
     def _p4_b_apply_legacy_relationship_delta(self, user: dict[str, Any], delta: int, *, reason_code: str = "") -> bool:
-        del reason_code
-        return apply_legacy_relationship_delta(
+        if bool(getattr(self, "enable_p4_b_legacy_score_isolation", False)):
+            return False
+        result = apply_relationship_event(
             user,
             delta,
-            isolate=bool(getattr(self, "enable_p4_b_legacy_score_isolation", False)),
+            reason_code=reason_code or "legacy_relationship_event",
+            positive_daily_cap=int(getattr(self, "relationship_positive_daily_cap", 12)),
+            event_window_seconds=int(getattr(self, "relationship_event_window_minutes", 30)) * 60,
+            positive_event_cap=int(getattr(self, "relationship_positive_event_cap", 4)),
+            negative_event_cap=int(getattr(self, "relationship_negative_event_cap", 12)),
+            positive_stage_cap_key=getattr(self, "relationship_positive_stage_cap_key", "deeply_bonded"),
         )
+        return bool(result.get("changed"))
 
     def _p4_live_state_for_event(self, event: Any) -> dict[str, Any] | None:
         try:
@@ -2538,8 +2622,8 @@ class PrivateCompanionPlugin(
             return {"_p4_live_invalid": True}
         return result.get("state")
 
-    def _bounded_p4_reply_temperature_signals(self, event: Any) -> dict[str, Any]:
-        """Return transient, bounded advisory inputs for the P4 reply projection."""
+    def _bounded_expression_state_signals(self, event: Any) -> dict[str, Any]:
+        """Return transient, bounded Bot-state inputs for the unified expression decision."""
         data = getattr(self, "data", None)
         daily_state = data.get("daily_state") if isinstance(data, dict) else None
         energy = daily_state.get("energy") if isinstance(daily_state, dict) else None
@@ -3292,9 +3376,11 @@ class PrivateCompanionPlugin(
             return
         self._note_inbound_activity_for_scope(event)
         self._busy_reply_note_inbound_event(event)
+        raw = self._event_raw_payload(event)
+        if raw.get("post_type") not in {"notice", "request", "meta_event"}:
+            self._record_passive_reply_lifecycle(event, "received", reason_code="inbound_message")
         if not self.enable_recall_enhancement:
             return
-        raw = self._event_raw_payload(event)
         if raw.get("post_type") == "notice":
             notice_type = str(raw.get("notice_type") or "").strip()
             if notice_type not in {"friend_recall", "group_recall"}:
@@ -3645,10 +3731,20 @@ class PrivateCompanionPlugin(
             return
         if not bool(getattr(event, "_has_send_oper", False)):
             return
+        self._record_passive_reply_lifecycle(event, "sent", reason_code="platform_send_confirmed")
         candidate = getattr(event, "_private_companion_outbound_text_candidate", None)
         if isinstance(candidate, dict):
             self._confirm_outbound_text_candidate(candidate)
         await self._refresh_group_conversation_after_confirmed_send(event)
+        settlement = getattr(self, "_settle_confirmed_group_relationship", None)
+        if callable(settlement):
+            try:
+                await settlement(event)
+            except Exception as exc:
+                logger.warning(
+                    "[PrivateCompanion] 群聊关系结算失败: %s",
+                    _single_line(exc, 120),
+                )
 
     @filter.on_decorating_result()
     async def suppress_group_llm_reply_block_before_send(self, event: AstrMessageEvent, *args, **kwargs):
@@ -3933,25 +4029,6 @@ class PrivateCompanionPlugin(
             return
         if not bool(getattr(self, "enable_framework_error_leak_guard", True)):
             return
-        error_markers = (
-            "error occurred while processing agent request",
-            "all chat models failed",
-            "badrequesterror",
-            "provider api error",
-            "unable to submit request",
-            "invalid_request",
-            "functiondeclaration",
-            "function declaration",
-            "schema didn't specify",
-            "tool schema",
-            "aisearch",
-            "sqlite3.operationalerror",
-            "database is locked",
-            "sqlalche.me/e/20/e3q8",
-            "model do not support image input",
-            "image_url",
-            "invalidparameter",
-        )
         tool_loop_markers = (
             "trying to send messages",
             "sent 20",
@@ -3969,25 +4046,22 @@ class PrivateCompanionPlugin(
             "发了差不多20条",
             "还没收到回复",
         )
-        marker_kind = "framework_error" if any(marker in compact for marker in error_markers) else ""
-        meta_leak_checker = getattr(self, "_framework_agent_meta_summary_leak", None)
-        if not marker_kind and callable(meta_leak_checker) and meta_leak_checker(text):
-            marker_kind = "tool_loop_summary"
+        error_kind_checker = getattr(self, "_framework_error_leak_kind", None)
+        marker_kind = error_kind_checker(text) if callable(error_kind_checker) else ""
         if not marker_kind and any(marker in compact for marker in tool_loop_markers):
-            marker_kind = "tool_loop_summary"
+            marker_kind = "tool_loop"
         if not marker_kind:
             return
         logger.warning(
-            "[PrivateCompanion] 已拦截框架异常文本外发: kind=%s session=%s preview=%s",
+            "[PrivateCompanion] 已拦截框架异常文本外发: kind=%s session=%s",
             marker_kind,
             _single_line(getattr(event, "unified_msg_origin", ""), 120) or "unknown",
-            _single_line(text, 180),
         )
         self._record_passive_no_reply(
             event,
             source="发送前拦截",
             reason=f"框架异常文本外发被拦截:{marker_kind}",
-            reply_preview=text,
+            reply_preview="",
             level="warn",
         )
         empty_result = self._build_result_from_chain([])
@@ -5361,16 +5435,17 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
         self,
         event: AstrMessageEvent,
         query: str = "",
-        context: str = "",
+        search_context: str = "",
         meme_only: bool = True,
         send: bool = True,
         caption: str = "",
+        **kwargs: Any,
     ) -> str:
         """从智能图片对话插件的本地图库检索并发送一张已有图片。
 
         Args:
             query(string): 表情或图片需求，例如“震惊又无语的反应图”。
-            context(string): 可选，当前对话语境或希望表达的情绪。
+            search_context(string): 可选，当前对话语境或希望表达的情绪。
             meme_only(boolean): 是否只检索标记为表情包的图片，默认 true。
             send(boolean): 是否直接发送到当前会话，默认 true。
             caption(string): 可选，随图片发送的短文字。
@@ -5386,10 +5461,19 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                 },
                 ensure_ascii=False,
             )
+        # AstrBot 4.26.x may inject a host-owned ``context`` keyword.  Keep
+        # the public tool schema on ``search_context`` so a model-supplied
+        # legacy ``context`` cannot collide with that injection.  A direct,
+        # string-valued legacy call remains a lowest-priority compatibility
+        # path only; host context objects are never used as search text.
+        legacy_context = kwargs.get("context")
+        if not search_context and isinstance(legacy_context, str):
+            search_context = legacy_context
+
         return await self._pc_find_reaction_image_impl(
             event,
             query=query,
-            context=context,
+            search_context=search_context,
             meme_only=meme_only,
             send=send,
             caption=caption,
@@ -6400,9 +6484,10 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
         *,
         priority: int = 50,
         source: str = "",
+        force_dynamic: bool = False,
     ) -> bool:
         position = self._normalize_passive_injection_position(getattr(self, "passive_injection_position", "prompt"))
-        if position == "system_prompt":
+        if position == "system_prompt" and not force_dynamic:
             return False
         content = str(text or "").strip()
         if not content:
@@ -8790,6 +8875,114 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             after=reply_text,
             detail=detail_text,
         )
+        self._record_passive_reply_lifecycle(
+            event,
+            "cancelled",
+            reason_code=f"{source_text}:{reason_text}",
+        )
+
+    def _passive_reply_trace_id(self, event: AstrMessageEvent | None) -> str:
+        if event is None:
+            return ""
+        existing = _single_line(getattr(event, "_private_companion_passive_reply_trace_id", ""), 32)
+        if existing:
+            return existing
+        try:
+            source = _single_line(self._event_message_id(event), 160)
+        except Exception:
+            source = ""
+        if not source:
+            source = "|".join(
+                (
+                    _single_line(getattr(event, "unified_msg_origin", ""), 160),
+                    _single_line(getattr(event, "timestamp", ""), 40),
+                    str(id(event)),
+                )
+            )
+        trace_id = hashlib.sha256(source.encode("utf-8", errors="ignore")).hexdigest()[:20]
+        try:
+            setattr(event, "_private_companion_passive_reply_trace_id", trace_id)
+        except Exception:
+            pass
+        return trace_id
+
+    def _record_passive_reply_lifecycle(
+        self,
+        event: AstrMessageEvent | None,
+        stage: str,
+        *,
+        reason_code: str = "",
+    ) -> None:
+        if event is None or bool(getattr(event, "private_companion_proactive_framework", False)):
+            return
+        stage_text = _single_line(stage, 32)
+        allowed_stages = {
+            "received", "gate_decided", "request_started", "generated",
+            "send_attempted", "sent", "failed", "cancelled",
+        }
+        if stage_text not in allowed_stages:
+            return
+        trace_id = self._passive_reply_trace_id(event)
+        if not trace_id:
+            return
+        now = _now_ts()
+        root = self.data.setdefault("passive_reply_lifecycle", {})
+        if not isinstance(root, dict):
+            root = {}
+            self.data["passive_reply_lifecycle"] = root
+        items = root.setdefault("items", [])
+        if not isinstance(items, list):
+            items = []
+            root["items"] = items
+        item = next(
+            (entry for entry in items if isinstance(entry, dict) and entry.get("trace_id") == trace_id),
+            None,
+        )
+        if item is None:
+            item = {"trace_id": trace_id, "created_at": now, "stages": []}
+            items.insert(0, item)
+        stages = item.setdefault("stages", [])
+        if not isinstance(stages, list):
+            stages = []
+            item["stages"] = stages
+        if stages and isinstance(stages[-1], dict) and stages[-1].get("stage") == stage_text:
+            return
+        stages.append(
+            {
+                "stage": stage_text,
+                "ts": now,
+                "reason_code": _single_line(reason_code, 140),
+            }
+        )
+        del stages[:-12]
+        item["last_stage"] = stage_text
+        item["last_ts"] = now
+        item["elapsed_ms"] = max(0, int((now - _safe_float(item.get("created_at"), now)) * 1000))
+        items.sort(
+            key=lambda entry: _safe_float(entry.get("last_ts"), 0) if isinstance(entry, dict) else 0,
+            reverse=True,
+        )
+        del items[60:]
+        root["last_ts"] = now
+        try:
+            self._schedule_data_save()
+        except Exception:
+            pass
+
+    @filter.on_llm_response(priority=-30000)
+    async def record_passive_reply_generated(self, event: AstrMessageEvent, resp, *args, **kwargs):
+        if self is None or not bool(getattr(self, "enabled", False)):
+            return
+        self._record_passive_reply_lifecycle(event, "generated", reason_code="llm_response_received")
+
+    @filter.on_decorating_result(priority=-30000)
+    async def record_passive_reply_send_attempt(self, event: AstrMessageEvent, *args, **kwargs):
+        if self is None or not bool(getattr(self, "enabled", False)):
+            return
+        result = event.get_result()
+        chain = list(getattr(result, "chain", []) or []) if result is not None else []
+        if chain:
+            self._record_passive_reply_lifecycle(event, "send_attempted", reason_code="outbound_chain_ready")
 
     def _schedule_reply_interception_forward(
         self,
@@ -9200,6 +9393,21 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             )
         )
 
+    def _adult_content_provider_matches(self, event: AstrMessageEvent | None, req: ProviderRequest | None) -> bool:
+        configured = _single_line(getattr(self, "adult_content_provider_id", ""), 160).casefold()
+        if not configured:
+            return False
+        return any(part.casefold() == configured for part in self._llm_request_provider_identity_parts(event, req))
+
+    def _llm_request_uses_deepseek_openai_compatible_provider(
+        self,
+        event: AstrMessageEvent | None,
+        req: ProviderRequest | None,
+    ) -> bool:
+        """Limit history cleanup to DeepSeek's OpenAI-compatible endpoint."""
+        identity = " ".join(self._llm_request_provider_identity_parts(event, req)).lower()
+        return "deepseek" in identity
+
     @staticmethod
     def _tool_set_has_named_tool(tool_set: Any, tool_name: str) -> bool:
         get_tool = getattr(tool_set, "get_tool", None)
@@ -9350,8 +9558,6 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             return
         state = self._p4_live_state_for_event(event)
         decision = decide_live_request(state)
-        if decision.get("decision") == "skip":
-            return
         if decision.get("decision") == "block":
             # This runs before P5/Memory and the enrichment collectors.  Leave
             # no request route to original prompt, tool, bridge, or context data.
@@ -9377,17 +9583,63 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             await self._reply(event, SAFE_CONFINEMENT_REPLY)
             event.stop_event()
             return
-        temperature = compose_reply_temperature(
-            decision.get("warmth_projection", {}).get("tier"),
-            **self._bounded_p4_reply_temperature_signals(event),
-        )
+        p4_cap = _single_line(decision.get("warmth_projection", {}).get("tier"), 24) if decision.get("decision") != "skip" else ""
+        transient = self._bounded_expression_state_signals(event)
+        expression_projection: dict[str, Any] = {}
         try:
-            setattr(req, "_private_companion_reply_temperature", temperature)
+            sender_id = self._canonical_private_user_id(str(event.get_sender_id()))
+        except Exception:
+            sender_id = ""
+        users = self.data.get("users", {}) if isinstance(getattr(self, "data", None), dict) else {}
+        current_user = users.get(sender_id) if sender_id and isinstance(users, dict) else None
+        expression_builder = getattr(self, "_build_expression_decision_for_user", None)
+        if isinstance(current_user, dict) and callable(expression_builder):
+            try:
+                expression = expression_builder(
+                    current_user,
+                    safety_constraints={"p4_warmth_cap": p4_cap} if p4_cap else {},
+                    passive_reengagement=True,
+                    bot_state={"energy": transient.get("energy"), "mood": transient.get("mood")},
+                    schedule={"label": transient.get("schedule") or ""},
+                    message_intent=content_intent_from_text(getattr(event, "message_str", "")),
+                    content_policy={
+                        "enabled": bool(getattr(self, "enable_relationship_content_tiers", False)),
+                        "flirt_enabled": bool(getattr(self, "enable_flirt_content_tier", True)),
+                        "adult_enabled": bool(getattr(self, "enable_adult_content_tier", False)),
+                        "adult_owner_confirmed": bool(getattr(self, "adult_content_owner_confirmed", False)),
+                        "require_turn_consent": bool(getattr(self, "adult_content_require_turn_consent", True)),
+                        "private_chat": self._safe_event_is_private(event),
+                        "local_provider_configured": bool(getattr(self, "adult_content_provider_id", "")),
+                        "local_provider_match": self._adult_content_provider_matches(event, req),
+                    },
+                )
+                expression_projection = expression.to_dict() if hasattr(expression, "to_dict") else dict(expression or {})
+            except Exception as exc:
+                logger.debug("[PrivateCompanion] 统一表达决策生成失败，使用保守默认值: %s", _single_line(exc, 120))
+        if not expression_projection:
+            fallback = build_expression_decision(
+                {
+                    "bot_state": {"energy": transient.get("energy"), "mood": transient.get("mood")},
+                    "schedule": {"label": transient.get("schedule") or ""},
+                    "safety_constraints": {"p4_warmth_cap": p4_cap} if p4_cap else {},
+                }
+            )
+            expression_projection = fallback.to_dict()
+        try:
+            setattr(req, "_private_companion_expression_decision", expression_projection)
+            setattr(event, "_private_companion_expression_decision", expression_projection)
         except Exception:
             pass
-        instruction = _single_line(temperature.get("instruction"), 240)
-        if instruction and hasattr(req, "system_prompt"):
-            req.system_prompt = f"{str(getattr(req, 'system_prompt', '') or '').rstrip()}\n\n[Reply boundary]\n{instruction}"
+        instruction = expression_decision_prompt(expression_projection)
+        if instruction:
+            self._append_turn_prompt_fragment_by_position(
+                req,
+                "<!-- private_companion_expression_decision_v2 -->",
+                f"[Companion expression]\n{instruction}",
+                priority=5,
+                source="expression_decision",
+                force_dynamic=True,
+            )
 
     @filter.on_llm_request(priority=-22000)
     async def prepare_p5_memory_attestation(self, event: AstrMessageEvent, req: ProviderRequest, *args, **kwargs):
@@ -9425,6 +9677,70 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
         removed = self._remove_sensitive_screen_tools_from_request(event, req)
         if removed:
             await self._append_sensitive_screen_tool_guard_to_request(event, req, removed)
+
+    @filter.on_llm_request(priority=-20500)
+    async def sanitize_deepseek_tool_call_history(self, event: AstrMessageEvent, req: ProviderRequest, *args, **kwargs):
+        """Drop only malformed tool-call groups before a DeepSeek provider request."""
+        if self is None or req is None:
+            return
+        if not self._llm_request_uses_deepseek_openai_compatible_provider(event, req):
+            return
+        contexts = getattr(req, "contexts", None)
+        cleaned, stats = sanitize_openai_tool_history(contexts)
+        if not stats.get("changed"):
+            return
+        try:
+            req.contexts = cleaned
+        except Exception:
+            return
+        logger.info(
+            "[PrivateCompanion] Cleaned malformed DeepSeek tool history: groups=%s assistants=%s tool_results=%s orphans=%s",
+            stats.get("removed_groups", 0),
+            stats.get("removed_assistants", 0),
+            stats.get("removed_tool_results", 0),
+            stats.get("removed_orphans", 0),
+        )
+
+    @filter.on_llm_request(priority=-20400)
+    async def append_group_cycle_privacy_boundary(self, event: AstrMessageEvent, req: ProviderRequest, *args, **kwargs):
+        """Add a default-off, request-only Bot cycle privacy boundary for allowed groups."""
+        if self is None or req is None or not bool(getattr(self, "enable_group_cycle_awareness", False)):
+            return
+        try:
+            if bool(getattr(event, "is_private_chat", lambda: False)()):
+                return
+        except Exception:
+            return
+        group_id = self._extract_group_id_from_event(event)
+        if not group_id or not self._group_enabled_for_event(group_id):
+            return
+        daily_state = self.data.get("daily_state") if isinstance(getattr(self, "data", None), dict) else {}
+        if not isinstance(daily_state, dict):
+            return
+        inbound_text = getattr(event, "private_companion_group_text", "") or getattr(event, "message_str", "") or ""
+        boundary = build_group_cycle_boundary(
+            enabled=True,
+            group_allowed=True,
+            cycle_label=daily_state.get("body_cycle"),
+            inbound_text=inbound_text,
+        )
+        boundary_text = str(boundary.get("prompt") or "")
+        if not boundary.get("active") or not boundary_text:
+            return
+        marker = "<!-- private_companion_group_cycle_boundary_v1 -->"
+        current_prompt = str(getattr(req, "system_prompt", "") or "")
+        current_turn_prompt = str(getattr(req, "prompt", "") or "")
+        if marker in current_prompt or marker in current_turn_prompt:
+            return
+        placement = "prompt" if self._append_turn_prompt_fragment_by_position(
+            req,
+            marker,
+            boundary_text,
+            priority=59,
+            source="safety",
+        ) else "system_prompt"
+        if placement == "system_prompt" and hasattr(req, "system_prompt"):
+            req.system_prompt = f"{current_prompt}\n\n{marker}\n{boundary_text}".strip()
 
     @filter.on_llm_request(priority=-20000)
     async def sanitize_incompatible_web_search_tools(self, event: AstrMessageEvent, req: ProviderRequest, *args, **kwargs):
@@ -9532,10 +9848,16 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                     reason,
                 )
         rest_allowed, rest_reason = await self._should_reply_during_rest(event, is_private_chat=is_private_chat)
+        self._record_passive_reply_lifecycle(
+            event,
+            "gate_decided",
+            reason_code=("rest_allowed:" if rest_allowed else "rest_blocked:") + _single_line(rest_reason, 100),
+        )
         if not rest_allowed:
             log_bookshelf_secret_skip(f"rest_reply_gate:{_single_line(rest_reason, 60)}")
             self._stop_reply_for_rest_gate(event, rest_reason)
             return
+        self._record_passive_reply_lifecycle(event, "request_started", reason_code="llm_request_enrichment")
         if rest_reason not in {"disabled", "not_sleeping"}:
             try:
                 setattr(event, "private_companion_rest_reply_gate_reason", rest_reason)
@@ -11779,6 +12101,20 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
             return
         if self._message_debounce_command_text(event, text):
             return
+        async with self._data_lock:
+            _, auto_profile_created = self._ensure_auto_private_user_profile(
+                event,
+                user_id=user_id,
+                sender_display_name=sender_display_name,
+                now=received_ts,
+            )
+        if auto_profile_created:
+            logger.info(
+                "[PrivateCompanion] 已建立最小用户档案: user=%s platform=%s auto_enabled=%s",
+                _single_line(self._canonical_private_user_id(user_id), 80),
+                _single_line(self._platform_kind_for_event(event), 40),
+                bool(getattr(self, "auto_enable_companion_for_new_users", False)),
+            )
         existing_reply_preview = self._event_existing_reply_result_preview(event)
         if existing_reply_preview:
             preview_user_id = self._canonical_private_user_id(user_id)
@@ -12011,7 +12347,7 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                 if not self._simulation_active(fast_user) and _safe_float(fast_user.get("next_proactive_at"), 0) <= 0:
                     self._schedule_next_proactive(fast_user, now=received_ts)
             try:
-                self._memory_companion_apply_emotional_drift(session_id=event.unified_msg_origin or "")
+                await self._memory_companion_apply_emotional_drift(session_id=event.unified_msg_origin or "")
                 self._memory_companion_attach_private_context(
                     event,
                     user_id=user_id,
@@ -12444,10 +12780,23 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
                         user["intent_profile"] = intent_profile
                     if self._should_use_llm_emotion_judgement(text, intent_profile):
                         # Model review does not block the current passive reply; it keeps using cached emotion state.
+                        observed_event = self._record_interaction_emotion_event(
+                            user,
+                            intent_profile,
+                            band=str(current_interaction_projection(
+                                user.get("current_interaction"),
+                                relationship_role=self._private_user_role(user, user_id),
+                                relationship_mode=user.get("relationship_mode", "normal"),
+                                now=_now_ts(),
+                            ).get("expression_band") or "relaxed"),
+                            reason_code="target_review_pending",
+                            status="observed",
+                        )
                         user["pending_emotion_judgement"] = {
                             "text": _single_line(text, 240),
                             "created_at": _now_ts(),
                             "local": deepcopy(intent_profile),
+                            "observed_event": observed_event or {},
                         }
                         self._create_lifecycle_background_task(
                             self._refine_inbound_emotion_with_model(user_id, text, deepcopy(intent_profile)),
@@ -12553,10 +12902,6 @@ wakeup_type={_single_line(wakeup.get('type'), 40)} score={_single_line(wakeup.ge
         elif is_target_user:
             pass
         if is_target_user:
-            self._create_lifecycle_background_task(
-                self._refresh_persona_relationship(user_id, user_snapshot, trigger="inbound"),
-                label="refresh_persona_relationship_inbound",
-            )
             self._create_lifecycle_background_task(
                 self._maybe_refresh_companion_memory(user_id, user_snapshot),
                 label="refresh_companion_memory_inbound",

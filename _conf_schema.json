@@ -83,7 +83,7 @@
       "target_user_ids": {
         "description": "私聊目标用户 ID",
         "type": "list",
-        "hint": "填写后启动时会自动预热这些私聊对象。OneBot/aiocqhttp 通常填 QQ 号；QQ 官方机器人请填日志或私聊页显示的 openid/平台用户 ID。误粘贴私聊 UMO 时会自动提取 FriendMessage 后面的用户 ID。只想被动聊天也可以留空。",
+        "hint": "填写后启动时会自动预热这些用户。OneBot/aiocqhttp 通常填 QQ 号；QQ 官方机器人请填日志或用户页显示的 openid/平台用户 ID。误粘贴私聊 UMO 时会自动提取 FriendMessage 后面的用户 ID。只想被动聊天也可以留空。",
         "default": []
       },
       "private_user_aliases": {
@@ -178,6 +178,228 @@
         "type": "bool",
         "hint": "开启后 target_user_ids 中的用户会自动建立主动私聊来源。首次使用建议开启。",
         "default": true
+      },
+      "enable_auto_user_profile_creation": {
+        "description": "新用户默认档案",
+        "type": "bool",
+        "hint": "首次收到真实私聊时建立最小用户档案。建档与陪伴接管分离，不会自动授予主要用户、跨用户查询、主动触达或 P4 权限。",
+        "default": true
+      },
+      "auto_enable_companion_for_new_users": {
+        "description": "自动启用新用户陪伴",
+        "type": "bool",
+        "hint": "开启后，新建档案同时进入本插件陪伴链路；默认关闭，关闭时只建档并继续放行 AstrBot 默认主链。",
+        "default": false,
+        "condition": "enable_auto_user_profile_creation"
+      },
+      "auto_profile_platforms": {
+        "description": "自动建档平台",
+        "type": "list",
+        "hint": "允许首次私聊自动建档的平台类型。QQ/NapCat 为 onebot，QQ 官方为 qq_official，Telegram 为 telegram，网页聊天为 webchat，其他适配器为 generic。",
+        "default": ["onebot", "qq_official", "telegram", "webchat", "generic"],
+        "condition": "enable_auto_user_profile_creation"
+      },
+      "default_nickname_strategy": {
+        "description": "默认称呼来源",
+        "type": "string",
+        "options": ["platform_display_name", "fixed", "user_id"],
+        "labels": ["优先平台显示名", "固定称呼", "用户 ID"],
+        "hint": "平台显示名不可用时回退到下方默认称呼；不会改变用户 ID、UMO 或身份归并。",
+        "default": "platform_display_name",
+        "condition": "enable_auto_user_profile_creation"
+      },
+      "default_relationship_role": {
+        "description": "默认关系角色",
+        "type": "string",
+        "options": ["friend"],
+        "labels": ["普通用户 / 朋友"],
+        "hint": "自动档案固定为普通用户，不能通过此配置成为主要用户。",
+        "default": "friend",
+        "condition": "enable_auto_user_profile_creation"
+      },
+      "default_relationship_score": {
+        "description": "默认亲密度",
+        "type": "int",
+        "slider": {"min": -1200, "max": 1200, "step": 1},
+        "hint": "只用于之后自动建立的新档案，不重写既有用户。",
+        "default": 0,
+        "condition": "enable_auto_user_profile_creation"
+      },
+      "default_interaction_band": {
+        "description": "新档案默认互动状态",
+        "type": "string",
+        "options": ["avoidant", "hurt", "relaxed", "lively", "warm"],
+        "labels": ["回避", "受伤", "放松", "活泼", "温暖"],
+        "hint": "只影响之后自动建立的普通用户档案；亲近和爱意仅允许管理员专属账户使用。",
+        "default": "relaxed",
+        "condition": "enable_auto_user_profile_creation"
+      },
+      "default_proactive_enabled": {
+        "description": "允许新用户主动关心",
+        "type": "bool",
+        "hint": "只有同时开启自动陪伴时才可能生效；默认关闭。",
+        "default": false,
+        "condition": "enable_auto_user_profile_creation"
+      },
+      "default_proactive_daily_limit": {
+        "description": "新用户每日主动上限",
+        "type": "int",
+        "slider": {"min": 0, "max": 30, "step": 1},
+        "hint": "自动档案的主动上限；关闭主动关心或未自动启用陪伴时强制为 0。",
+        "default": 0,
+        "condition": "default_proactive_enabled"
+      },
+      "enable_custom_relationship_stage_policy": {
+        "description": "亲密度阶段策略",
+        "type": "bool",
+        "hint": "关闭时使用内置八阶段策略；开启后使用陪伴面板详情页编辑的自定义标签、语气和软行为。固定阶段键与分数范围不变。",
+        "default": false
+      },
+      "relationship_stage_policy": {
+        "description": "亲密度阶段策略数据",
+        "type": "text",
+        "hint": "由陪伴面板结构化编辑器维护。阶段策略只能调整表达和软行为，不能授予权限或绕过 P4。",
+        "default": "",
+        "invisible": true
+      },
+      "relationship_positive_stage_cap_key": {
+        "description": "普通用户正向亲密度阶段上限",
+        "type": "string",
+        "options": ["familiar", "close", "intimate", "deeply_bonded"],
+        "labels": ["熟悉", "亲近", "亲密", "深度联结"],
+        "hint": "普通用户的正向亲密度不会超过所选阶段。下调时既有正分会按旧上限与新上限比例仅降档一次；管理员专属关系和负分不受影响。",
+        "default": "deeply_bonded"
+      },
+      "normal_interaction_band_cap": {
+        "description": "普通用户互动温度上限",
+        "type": "string",
+        "options": ["relaxed", "lively", "warm"],
+        "labels": ["放松", "活泼", "温暖"],
+        "hint": "普通用户的当前互动状态最多到这里。管理员账户与专属关系不受此温度上限影响。",
+        "default": "warm"
+      },
+      "enable_relationship_content_tiers": {
+        "description": "关系内容尺度",
+        "type": "bool",
+        "hint": "把日常、含蓄暧昧和成人私密内容纳入统一表达决策。默认关闭；开启也不会仅凭亲密度自动放宽内容。",
+        "default": false
+      },
+      "enable_flirt_content_tier": {
+        "description": "允许含蓄暧昧档",
+        "type": "bool",
+        "hint": "仅在私聊、长期关系至少达到亲密且当前互动不是回避/受伤时允许；始终保持非露骨。",
+        "default": true,
+        "condition": "enable_relationship_content_tiers"
+      },
+      "enable_adult_content_tier": {
+        "description": "允许成人私密档",
+        "type": "bool",
+        "hint": "高风险总开关。还必须同时满足主要用户、专属关系、爱意互动、私聊、成年确认、当轮明确同意和指定 Provider 精确匹配。",
+        "default": false,
+        "condition": "enable_relationship_content_tiers"
+      },
+      "adult_content_owner_confirmed": {
+        "description": "确认主要用户已成年",
+        "type": "bool",
+        "hint": "这是管理员后台确认，不会从关系分数、用户话术或模型输出自动推断。",
+        "default": false,
+        "condition": "enable_adult_content_tier"
+      },
+      "adult_content_require_turn_consent": {
+        "description": "每轮要求明确同意",
+        "type": "bool",
+        "hint": "建议保持开启。开启后只有当轮消息同时明确请求成人尺度并表达同意时才允许。",
+        "default": true,
+        "condition": "enable_adult_content_tier"
+      },
+      "ADULT_CONTENT_PROVIDER_ID": {
+        "description": "成人私密档指定 Provider",
+        "type": "string",
+        "hint": "只能选择本地或由管理员确认可承载该内容的 Provider。当前会话 Provider 必须与此 ID 精确一致；不可用时直接降级，不回退其他 Provider。",
+        "default": "",
+        "condition": "enable_adult_content_tier",
+        "_special": "select_provider"
+      },
+      "owner_exclusive_label": {
+        "description": "管理员专属关系名称",
+        "type": "string",
+        "hint": "仅用于 owner 专属关系的显示和表达，不授予额外权限。",
+        "default": "专属联结"
+      },
+      "owner_exclusive_tone": {
+        "description": "管理员专属基础表达",
+        "type": "string",
+        "hint": "专属关系的长期表达基线；当前互动状态和安全边界仍可使表达收敛。",
+        "default": "温暖、亲近、稳定"
+      },
+      "owner_exclusive_address_style": {
+        "description": "管理员专属称呼尺度",
+        "type": "string",
+        "hint": "优先沿用用户档案中双方已确认的专属称呼。",
+        "default": "优先使用已确认的专属称呼"
+      },
+      "owner_exclusive_proactive_limit": {
+        "description": "管理员专属主动阶段上限",
+        "type": "int",
+        "slider": {"min": 0, "max": 30, "step": 1},
+        "hint": "只是阶段硬上限；实际次数仍取全局、用户、阶段和动态额度的最小值。",
+        "default": 6
+      },
+      "relationship_event_window_minutes": {
+        "description": "亲密度事件去重窗口（分钟）",
+        "type": "int",
+        "slider": {"min": 1, "max": 1440, "step": 1},
+        "hint": "同一原因在窗口内只结算一次，避免短时间刷消息重复加分。",
+        "default": 30
+      },
+      "relationship_positive_event_cap": {
+        "description": "单次正向亲密度上限",
+        "type": "int",
+        "slider": {"min": 1, "max": 30, "step": 1},
+        "hint": "单个事件最多增加多少分。",
+        "default": 4
+      },
+      "relationship_negative_event_cap": {
+        "description": "单次负向亲密度上限",
+        "type": "int",
+        "slider": {"min": 1, "max": 60, "step": 1},
+        "hint": "单个明确负向事件最多扣多少分。普通未回复不会直接扣长期分。",
+        "default": 12
+      },
+      "relationship_positive_daily_cap": {
+        "description": "每日正向亲密度上限",
+        "type": "int",
+        "slider": {"min": 0, "max": 120, "step": 1},
+        "hint": "限制单日累计正向增长；0 表示当天不自动增加。",
+        "default": 12
+      },
+      "relationship_decay_grace_days": {
+        "description": "自然回落宽限天数",
+        "type": "int",
+        "slider": {"min": 0, "max": 30, "step": 1},
+        "hint": "连续多少天没有有效互动时保持不变；默认 3 天。",
+        "default": 3
+      },
+      "relationship_decay_early_per_day": {
+        "description": "回落前段每日扣分",
+        "type": "int",
+        "slider": {"min": 0, "max": 30, "step": 1},
+        "hint": "宽限后至第 7 个未互动日每天回落多少分。",
+        "default": 2
+      },
+      "relationship_decay_middle_per_day": {
+        "description": "回落中段每日扣分",
+        "type": "int",
+        "slider": {"min": 0, "max": 30, "step": 1},
+        "hint": "第 8 至第 14 个未互动日每天回落多少分。",
+        "default": 5
+      },
+      "relationship_decay_late_per_day": {
+        "description": "回落后段每日扣分",
+        "type": "int",
+        "slider": {"min": 0, "max": 30, "step": 1},
+        "hint": "第 15 个未互动日起每天回落多少分；只向 0 回落。",
+        "default": 8
       },
       "default_nickname": {
         "description": "默认称呼",
@@ -1416,9 +1638,9 @@
     "invisible": true
   },
   "enable_relationship_analysis": {
-    "description": "Legacy flat config: 启用模型关系站位分析",
+    "description": "Legacy flat config: 已停用的模型关系站位分析",
     "type": "bool",
-    "default": true,
+    "default": false,
     "invisible": true
   },
   "enable_emotion_simulation": {
@@ -1637,7 +1859,7 @@
     "invisible": true
   },
   "enable_livingmemory_integration": {
-    "description": "Legacy flat config: 启用外部记忆插件协同",
+    "description": "Legacy flat config: 启用记忆插件协同",
     "type": "bool",
     "default": true,
     "invisible": true
@@ -2510,7 +2732,7 @@
     "invisible": true
   },
   "enable_cross_user_memory_bridge": {
-    "description": "Legacy flat config: 启用跨用户记忆互通",
+    "description": "Legacy flat config: 启用跨用户互动摘要查询",
     "type": "bool",
     "default": false,
     "invisible": true
@@ -2975,6 +3197,30 @@
     "description": "Legacy flat config: 启用人设/穿搭参考图一致性",
     "type": "bool",
     "default": false,
+    "invisible": true
+  },
+  "enable_p5_structured_reference_assets": {
+    "description": "Legacy flat config: 启用 Q5 受管结构化参考素材",
+    "type": "bool",
+    "default": false,
+    "invisible": true
+  },
+  "photo_structured_reference_assets": {
+    "description": "Legacy flat config: Q5 受管结构化参考素材配置",
+    "type": "list",
+    "default": [],
+    "invisible": true
+  },
+  "enable_owned_reaction_asset_workbench": {
+    "description": "Legacy flat config: 启用 Q6 自有反应图素材工作台",
+    "type": "bool",
+    "default": false,
+    "invisible": true
+  },
+  "owned_reaction_assets": {
+    "description": "Legacy flat config: Q6 自有反应图素材清单",
+    "type": "list",
+    "default": [],
     "invisible": true
   },
   "enable_group_nsfw_private_fallback": {
@@ -4187,7 +4433,7 @@
       "EMOTION_JUDGEMENT_PROVIDER_ID": {
         "description": "情绪变化判断模型（留空自动回退）",
         "type": "string",
-        "hint": "用于可选复核用户消息是否会触发 Bot 自身短期情绪余波。建议选择便宜、低延迟、分类保守的小模型；留空会先回退到排障检查模型，再回退到关系站位/陪伴通用/主模型。",
+        "hint": "用于可选复核用户消息是否应改变统一互动状态。建议选择便宜、低延迟、分类保守的小模型；留空会先回退到排障检查模型，再回退到陪伴通用/主模型。",
         "default": "",
         "condition": {
           "provider_config_mode": "precision"
@@ -5811,7 +6057,7 @@
       "user_habit_max_items": {
         "description": "习惯条目上限",
         "type": "int",
-        "hint": "每个私聊对象最多保留多少条行为习惯模式，超过后优先保留高频和近期条目。",
+        "hint": "每个用户最多保留多少条行为习惯模式，超过后优先保留高频和近期条目。",
         "slider": {
           "min": 8,
           "max": 80,
@@ -5825,9 +6071,9 @@
     }
   },
   "emotion_relationship_config": {
-    "description": "意图与关系状态",
+    "description": "意图与互动状态",
     "type": "object",
-    "hint": "维护用户意图、关系温度、回复策略和边界收敛；Bot 自身情绪模拟已移至“实验性功能”。",
+    "hint": "维护本轮意图识别、七档互动状态和明确联系边界；长期关系基线、短期修正与安全约束最终统一结算为一份表达决策。",
     "items": {
       "enable_intent_emotion_analysis": {
         "description": "启用本地意图/情绪快判",
@@ -5839,22 +6085,20 @@
         }
       },
       "enable_relationship_state_machine": {
-        "description": "启用关系距离感",
+        "description": "让关系事件调整互动状态",
         "type": "bool",
-        "hint": "根据用户的边界、亲近、冷淡、玩笑、长期互动和是否回应主动消息，调整 Bot 的距离感、主动频率和相处分寸。Bot 自身被刺到后的短期余波由“实验性功能 → 情绪模拟”单独控制。",
+        "hint": "根据明确边界、重新靠近、玩笑、亲近和互动压力更新统一七档互动状态；明确退开另写联系边界，不能被普通状态调整绕过。",
         "default": true,
         "condition": {
           "enable_mai_style_integration": true
         }
       },
       "enable_relationship_analysis": {
-        "description": "启用模型关系站位分析",
+        "description": "旧版模型关系站位分析（已由陪伴表达系统取代）",
         "type": "bool",
-        "hint": "阶段性使用完整人格和互动数据，让模型复核陌生/熟悉/亲近及打扰偏好。关闭后不再产生“关系分析”模型 Token；关系距离感、本地边界判断和基于互动次数/回复率的兜底仍可继续工作。",
-        "default": true,
-        "condition": {
-          "enable_mai_style_integration": true
-        }
+        "hint": "仅保留旧配置读取兼容；运行时不再调用模型生成第二套关系层级。",
+        "default": false,
+        "invisible": true
       },
       "enable_response_self_review": {
         "description": "旧版回复/主动复核总开关",
@@ -6128,7 +6372,7 @@
       "max_dialogue_episodes": {
         "description": "最多保留对话片段数量",
         "type": "int",
-        "hint": "每个私聊对象最多保留多少段共同经历摘要；实际回复时只会择要使用少量片段。",
+        "hint": "每个用户最多保留多少段共同经历摘要；实际回复时只会择要使用少量片段。",
         "slider": {
           "min": 3,
           "max": 40,
@@ -6151,14 +6395,14 @@
     }
   },
   "external_memory_config": {
-    "description": "外部记忆插件协同",
+    "description": "记忆插件协同",
     "type": "object",
     "hint": "统一接入已适配的外部长期记忆插件。当前支持“我会牢牢记住你”/MemoryCompanion 与 LivingMemory；检测到不同插件时会展开各自适用的协同配置。",
     "items": {
       "enable_livingmemory_integration": {
-        "description": "启用外部记忆插件协同",
+        "description": "启用记忆插件协同",
         "type": "bool",
-        "hint": "统一控制已适配的外部记忆插件协同，不只对应 LivingMemory。检测到“我会牢牢记住你”/MemoryCompanion 或 LivingMemory 时，在私聊和群聊提示词中按各自能力使用记忆上下文或召回工具；本插件继续负责人格、状态、关系和群聊气氛。",
+        "hint": "统一控制已适配的记忆插件协同，不只对应 LivingMemory。检测到“我会牢牢记住你”/MemoryCompanion 或 LivingMemory 时，在私聊和群聊提示词中按各自能力使用记忆上下文或召回工具；本插件继续负责人格、状态、关系和群聊气氛。",
         "default": true
       },
       "enable_memory_companion_bridge": {
@@ -7895,9 +8139,9 @@
         }
       },
       "enable_cross_user_memory_bridge": {
-        "description": "启用跨用户记忆互通",
+        "description": "启用跨用户互动摘要查询",
         "type": "bool",
-        "hint": "开启后，主要用户可在私聊中询问 Bot 与某个私聊对象或群聊的近期互动。该功能只读摘要，不会发送消息，默认仅主要用户可用。",
+        "hint": "开启后，主要用户可在私聊中询问 Bot 与某个用户或群聊的近期互动。该功能只读摘要，不会发送消息，默认仅主要用户可用。",
         "default": false,
         "condition": {
           "enable_worldbook_member_recognition": true
@@ -7906,7 +8150,7 @@
       "cross_user_memory_owner_only": {
         "description": "仅主要用户可查询跨用户互动",
         "type": "bool",
-        "hint": "开启后，target_user_ids 中配置的用户以及私聊页中关系角色设为主要用户的用户能查询 Bot 与其他用户/群聊的互动；关闭后，AstrBot 全局管理员 admins_id 也可在私聊中查询。手动启用对象和身份别名不会获得该权限。",
+        "hint": "开启后，target_user_ids 中配置的用户以及用户页中关系角色设为主要用户的用户能查询 Bot 与其他用户/群聊的互动；关闭后，AstrBot 全局管理员 admins_id 也可在私聊中查询。手动启用用户和身份别名不会获得该权限。",
         "default": true,
         "condition": {
           "enable_cross_user_memory_bridge": true
@@ -8497,6 +8741,15 @@
           "enable_humanized_states": true
         }
       },
+      "enable_group_cycle_awareness": {
+        "description": "Allow minimal Bot cycle tone boundary in permitted groups",
+        "hint": "Default off. Reads only the Bot simulated state for reply pacing. It never records user health facts or group-private body details.",
+        "type": "bool",
+        "default": false,
+        "condition": {
+          "enable_cycle_state": true
+        }
+      },
       "enable_advanced_cycle_strategy": {
         "description": "启用六阶段周期策略",
         "type": "bool",
@@ -9044,6 +9297,46 @@
         "default": false,
         "condition": {
           "enable_photo_text_action": true
+        }
+      },
+      "enable_p5_structured_reference_assets": {
+        "description": "Q5 受管结构化参考素材（多图）",
+        "type": "bool",
+        "hint": "默认关闭。开启后，只有管理员放入插件数据目录 photo_reference_assets 并登记文件相对路径、SHA-256、职责的本地图片，才可能作为生图参考输入。旧参考图库、聊天图、引用图、URL 不会被升级为多图输入。",
+        "default": false,
+        "condition": {
+          "enable_photo_text_action": true,
+          "enable_photo_reference_image": true
+        }
+      },
+      "photo_structured_reference_assets": {
+        "description": "Q5 受管素材清单",
+        "type": "list",
+        "hint": "仅管理员配置。每项为 JSON 对象：id、role(identity/outfit/pose/scene/style)、file（photo_reference_assets 下的相对路径）、sha256，及可选的 outfit_lock_default、continuation_match、new_topic_enabled、edit_enabled。面板只显示校验状态，不显示路径或哈希。",
+        "default": [],
+        "condition": {
+          "enable_photo_text_action": true,
+          "enable_photo_reference_image": true,
+          "enable_p5_structured_reference_assets": true
+        }
+      },
+      "enable_owned_reaction_asset_workbench": {
+        "description": "Q6 自有反应图素材工作台",
+        "type": "bool",
+        "hint": "默认关闭。开启后，pc_find_reaction_image 会先检索管理员登记且哈希校验通过的本地自有反应图；聊天图片、引用图片、视觉缓存和外部 URL 不会自动加入。",
+        "default": false,
+        "condition": {
+          "enable_photo_text_action": true
+        }
+      },
+      "owned_reaction_assets": {
+        "description": "Q6 自有反应图素材清单",
+        "type": "list",
+        "hint": "仅管理员配置。每项为 JSON 对象：id、file（owned_reaction_assets 下的相对路径）、sha256、tags 和可选 meme_only。页面工作台只展示素材 ID、标签、表情包标记、校验状态和缩略图，不显示路径或哈希。",
+        "default": [],
+        "condition": {
+          "enable_photo_text_action": true,
+          "enable_owned_reaction_asset_workbench": true
         }
       },
       "enable_group_nsfw_private_fallback": {
@@ -10287,7 +10580,7 @@
   "experimental_motivation_config": {
     "description": "实验性功能",
     "type": "object",
-    "hint": "心理机制、动机调度、角色贴合校准和情绪余波等探索性功能。除已存在的情绪模拟会保留原默认值外，其它实验项默认关闭；建议逐项开启观察，不把理论标签写进实际回复正文。",
+    "hint": "心理机制、动机调度和角色贴合校准等探索性功能默认关闭；统一互动状态事件已并入亲密度阶段策略详情，不再作为独立实验系统展示。",
     "items": {
       "enable_maslow_motivation_experiment": {
         "description": "启用需求强化功能",
@@ -10340,18 +10633,18 @@
         }
       },
       "enable_emotion_simulation": {
-        "description": "启用情绪模拟",
+        "description": "让情绪事件自动调整统一互动状态",
         "type": "bool",
-        "hint": "实验性情绪余波。维护 Bot 自身短期情绪，例如被刺到后的收敛、缓和后的恢复，以及不满时的短暂回避；会结合四维状态、基本/复合情绪和调节策略影响回复。该项迁入实验性功能但保留原默认值，避免更新后行为突变。",
+        "hint": "开启后，受伤、道歉、安抚、夸奖、玩笑和亲近事件只结算到陪伴表达系统的统一七档互动状态；不再新增 Izard、Plutchik、Gross、mood_score 或第二套关系状态。旧字段仅保留只读兼容。",
         "default": true,
         "condition": {
           "enable_mai_style_integration": true
         }
       },
       "enable_llm_emotion_judgement": {
-        "description": "启用模型复核情绪变化",
+        "description": "启用模型复核互动状态事件",
         "type": "bool",
-        "hint": "开启后，本地快判会先记录；可疑边界、玩笑、道歉、安抚或负向表达会交给模型后台复核，再更新短期情绪余波。本轮被动回复不等待模型，仍使用缓存情绪状态，默认关闭以保持低延迟。",
+        "hint": "开启后，本地快判会先记录；可疑边界、玩笑、道歉、安抚或负向表达会交给模型后台复核，再更新统一互动状态。本轮被动回复不等待模型，默认关闭以保持低延迟。",
         "default": false,
         "condition": {
           "enable_emotion_simulation": true
@@ -10367,9 +10660,9 @@
         }
       },
       "emotional_gate_hurt_threshold": {
-        "description": "伤心触发阈值",
+        "description": "受伤状态触发阈值",
         "type": "int",
-        "hint": "用户消息被判定为足够刺痛且达到该值时，Bot 才会短期变得更安静、更收着。越高越不容易触发；轻度玩笑和普通边界不会直接触发。应低于“生气触发阈值”。",
+        "hint": "用户消息被判定为足够刺痛且达到该值时，当前互动才进入“受伤”。越高越不容易触发；轻度玩笑和普通边界不会直接触发。应低于“回避状态触发阈值”。",
         "slider": {
           "min": 10,
           "max": 100,
@@ -10381,9 +10674,9 @@
         }
       },
       "emotional_gate_refuse_threshold": {
-        "description": "生气触发阈值",
+        "description": "回避状态触发阈值",
         "type": "int",
-        "hint": "累计刺痛感达到该值后，Bot 才会表现出更明显的不满和短暂回避。建议保持较高，只让连续明确伤害触发。",
+        "hint": "单次明确伤害强度达到该值后，当前互动进入更收敛的“回避”；它不是联系边界，也不会自动写入不再联系。建议高于受伤阈值。",
         "slider": {
           "min": 20,
           "max": 100,
@@ -10395,9 +10688,9 @@
         }
       },
       "emotional_gate_recovery_per_hour": {
-        "description": "每小时缓和量",
+        "description": "每小时恢复量",
         "type": "int",
-        "hint": "情绪余波会随时间自然回到稳定；道歉、安抚、夸奖也会额外缓和。",
+        "hint": "用于计算受伤/回避互动状态的预计持续时间；数值越高，自动回到长期关系基线越快。道歉、安抚和明确重新靠近仍可提前恢复。",
         "slider": {
           "min": 1,
           "max": 60,
@@ -10409,9 +10702,9 @@
         }
       },
       "emotional_gate_max_hurt_minutes": {
-        "description": "最长收敛分钟",
+        "description": "受伤/回避最长持续分钟",
         "type": "int",
-        "hint": "单次刺痛事件造成的最长主动暂停/收敛时长。默认较短，避免情绪余波长时间压低回复；道歉或安抚可以提前恢复。",
+        "hint": "限制单次明确伤害造成的短期互动状态持续时间；到期后回到长期关系基线，道歉或安抚可以提前恢复。",
         "slider": {
           "min": 10,
           "max": 720,
