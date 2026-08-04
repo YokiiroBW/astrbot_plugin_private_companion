@@ -27345,3 +27345,10 @@ pre {
     justify-content: flex-start;
   }
 }
+.emotion-diagnostics .action-strip{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.emotion-diagnostics .action-strip button{min-height:32px}
+.emotion-trace-status{display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--line-soft);padding-top:10px;color:var(--muted);font-size:12px}
+.emotion-trace-timeline{display:grid;gap:7px;margin:10px 0 0;padding-left:20px}
+.emotion-trace-timeline li{padding-left:4px}
+.emotion-trace-timeline li strong,.emotion-trace-timeline li span{display:block}
+.emotion-trace-timeline li span{color:var(--muted);font-size:11px}

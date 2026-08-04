@@ -12633,6 +12633,7 @@ async function renderUserDetail(forceFetch = false) {
     <div class="detail-grid">
       ${renderRelationshipPanel(detail.relationship_panel)}
       ${renderUserMemorySummary(detail.memory_summary)}
+      ${renderEmotionDiagnostics(detail)}
       ${detailBlock("关系能力", detail.formatted?.relationship || "", [["角色", detail.relationship_role_label || ""], ["群聊关系", groupRelationshipEnabled ? "启用：亲密度与互动表达生效" : "关闭"], ["私聊陪伴", privateEnabled ? "启用" : "关闭：仅在群聊中观测和互动"], ["主动联系", detail.proactive_contact_enabled ? `${detail.effective_daily_limit_text || formatProactiveLimit(detail.effective_daily_limit, detail.effective_daily_limit_unlimited)} / 天` : "关闭"], ["私聊记忆", detail.private_memory_enabled ? "启用" : "关闭"], ["跨群记忆", detail.cross_group_memory_enabled ? "启用" : "关闭"], ["P4", detail.p4_eligible ? "按真实聊天安全门判断" : "不参与"]])}
       ${renderPrivateDeliveryRoute(detail)}
       ${renderPrivateBehaviorHabits(detail)}
@@ -12803,6 +12804,23 @@ function memorySummaryCount(summary, key) {
   const value = counts[key] ?? summary?.[`${key}_count`] ?? summary?.[key];
   const number = Number(value);
   return Number.isFinite(number) && number >= 0 ? String(Math.floor(number)) : "-";
+}
+
+function renderEmotionDiagnostics(detail) {
+  const summary = Array.isArray(detail?.emotion_trace_summary) ? detail.emotion_trace_summary.slice(0, 12) : [];
+  const trace = detail?.emotion_trace && typeof detail.emotion_trace === "object" ? detail.emotion_trace : null;
+  const timeline = trace
+    ? [...(Array.isArray(trace.events) ? trace.events : []), ...(Array.isArray(trace.memory_events) ? trace.memory_events : [])]
+      .sort((a, b) => Number(a.revision || 0) - Number(b.revision || 0))
+      .map((item) => `<li><strong>r${escapeHtml(item.revision || 1)} · ${escapeHtml(item.event_type || "neutral")}</strong><span>${escapeHtml(item.status || "observed")} · ${escapeHtml(item.source_rule || item.origin_kind || "-")}</span></li>`)
+      .join("")
+    : "";
+  return `<section class="detail-block emotion-diagnostics" data-emotion-diagnostics>
+    <h2>情绪链路诊断</h2>
+    <p>只读脱敏投影；不包含聊天正文、记忆正文、凭据或本地路径。</p>
+    <div class="action-strip">${summary.map((item) => `<button type="button" data-emotion-trace-id="${escapeHtml(item.trace_id || "")}">${escapeHtml(item.event_type || "neutral")} · r${escapeHtml(item.revision || 1)}</button>`).join("") || '<span class="muted">暂无事件</span>'}</div>
+    ${trace ? `<div class="emotion-trace-status"><strong>${escapeHtml(trace.state || "degraded")}</strong><span>${escapeHtml(trace.trace_id || "")}</span></div><ol class="emotion-trace-timeline">${timeline || '<li><span>链路部分缺失或 Memory 暂不可用</span></li>'}</ol>` : ""}
+  </section>`;
 }
 
 function safeMemorySummaryText(value) {
@@ -14028,6 +14046,23 @@ function bindExpressionLibraryActions(library, root) {
   });
 }
 
+function bindEmotionTraceButtons(detail) {
+  document.querySelectorAll("[data-emotion-trace-id]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const traceId = String(button.dataset.emotionTraceId || "");
+      if (!traceId) return;
+      try {
+        const updated = await fetchJson(`/user?user_id=${encodeURIComponent(detail.user_id)}&trace_id=${encodeURIComponent(traceId)}`);
+        const target = document.querySelector("[data-emotion-diagnostics]");
+        if (target) target.outerHTML = renderEmotionDiagnostics(updated);
+        bindEmotionTraceButtons(updated);
+      } catch (error) {
+        showToast(`诊断读取失败：${error.message}`, "error");
+      }
+    });
+  });
+}
+
 function bindUserActions(detail) {
   const refreshSelectedUserDetail = async () => {
     if (state.selectedUserId === detail.user_id) {
@@ -14037,6 +14072,7 @@ function bindUserActions(detail) {
   const scoreForm = $("#relationshipScoreForm");
   const scoreNumber = $("#relationshipScoreNumber");
   const stageForm = $("#relationshipStageForm");
+  bindEmotionTraceButtons(detail);
   stageForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);

@@ -2319,6 +2319,26 @@ class MemoryCompanionAdapterMixin:
             logger.debug("[PrivateCompanion] open-loop 搜索失败: %s", _single_line(exc, 120))
             return []
 
+    async def _memory_companion_get_emotion_trace(
+        self,
+        trace_id: str,
+        *,
+        session_id: str = "",
+    ) -> dict[str, Any]:
+        bridge = self._memory_companion_bridge()
+        getter = getattr(bridge, "get_emotion_trace_diagnostic", None) if bridge is not None else None
+        if not callable(getter):
+            return {"state": "degraded", "read_only": True, "items": [], "error_code": "bridge_method_unavailable"}
+        try:
+            return await getter(
+                trace_id,
+                {"is_admin": True, "scope": "private", "session_id": _single_line(session_id, 220)},
+                limit=100,
+            )
+        except Exception as exc:
+            self._memory_companion_optional_dependency_failed(exc, where="get_emotion_trace_diagnostic")
+            return {"state": "degraded", "read_only": True, "items": [], "error_code": "bridge_exception"}
+
     async def _memory_companion_record_dream_fragment(
         self,
         *,

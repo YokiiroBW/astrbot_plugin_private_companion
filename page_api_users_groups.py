@@ -12,6 +12,7 @@ from quart import request
 
 from .companion_interaction_expression import allowed_expression_bands, current_interaction_projection
 from .helpers import _safe_int
+from .emotion_diagnostics import build_emotion_trace_projection, emotion_trace_summary
 from .relationship_ledger import (
     is_owner_exclusive,
     normalize_relationship_mode,
@@ -282,6 +283,19 @@ class PrivateCompanionPageApiUsersGroupsMixin:
                 detail["memory_summary"] = await memory_reader(user_id, limit=3)
             else:
                 detail["memory_summary"] = {"available": False, "state": "unsupported", "reason_code": "summary_reader_unavailable"}
+            detail["emotion_trace_summary"] = emotion_trace_summary(user, limit=20)
+            trace_id = self._single_line(request.args.get("trace_id", ""), 96)
+            if trace_id:
+                trace_reader = getattr(self.plugin, "_memory_companion_get_emotion_trace", None)
+                memory_trace = await trace_reader(trace_id, session_id=str(user.get("umo") or "")) if callable(trace_reader) else {"state": "degraded", "items": [], "error_code": "bridge_method_unavailable"}
+                detail["emotion_trace"] = build_emotion_trace_projection(
+                    user,
+                    trace_id,
+                    daily_state=self.plugin.data.get("daily_state"),
+                    expression_decision=detail.get("expression_decision"),
+                    memory_result=memory_trace,
+                    requester_context={"is_admin": True},
+                )
             return self._ok(detail)
         except Exception as exc:
             logger.error(f"[PrivateCompanionPage] 获取用户详情失败: {exc}", exc_info=True)
